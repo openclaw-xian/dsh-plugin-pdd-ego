@@ -142,7 +142,7 @@ def main():
     xlsx = None
     for dirpath, _, files in os.walk(a.assets):
         for f in files:
-            if f.endswith('.xlsx') and '商品信息' in f:
+            if f.endswith('.xlsx') and not f.startswith('~$') and '商品信息' in f:
                 xlsx = os.path.join(dirpath, f)
                 break
         if xlsx:

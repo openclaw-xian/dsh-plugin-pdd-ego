@@ -4,7 +4,8 @@ import * as flow from 'file:///D:/dsh-plugins/dsh-plugin-pdd-ego/scripts/pdd_flo
 import { existsSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 
 const CFG = globalThis.__PROFILE || {};
-const SPACE = Number(CFG.spaceId || 15);
+// ★ B14：space 0 是合法 id，不能被 `|| 15` 吞掉（旧写法会把 space 0 静默替换成 15）
+const SPACE = CFG.spaceId != null && String(CFG.spaceId).trim() !== '' ? Number(CFG.spaceId) : 15;
 const CAT = String(CFG.cat || '居家布艺 > 地毯 > 酒店地毯/商用地毯/户外地毯/办公地毯');
 const KEYWORD = String(CFG.keyword || '');
 const WITH_OPTIONS = CFG.withOptions !== false;
@@ -81,7 +82,21 @@ const prof = await flow.dumpCategoryProfile(page, { withOptions: WITH_OPTIONS, o
 {
   const want = String(CAT || '').replace(/\s*>/g, ' > ').trim();
   const got = String(prof.category || '').replace(/\s*>/g, ' > ').trim();
-  if (want && got && want !== got) {
+  // ★ B6：平台返回的类目串通常不含顶级类目（如「家纺家具家装 >」），而用户传路径常带。
+  //   所以用「后缀/叶子匹配」而不是全串相等：只要一方是另一方的后缀（按 > 切段）就算一致。
+  const _seg = (x) => String(x || '').replace(/\s*>/g, ' > ').split('>').map((p) => p.trim()).filter(Boolean);
+  const _isSuffix = (a, b) => {
+    const A = _seg(a);
+    const B = _seg(b);
+    if (!A.length || !B.length) return false;
+    const n2 = Math.min(A.length, B.length);
+    for (let i = 1; i <= n2; i++) {
+      if (A[A.length - i] !== B[B.length - i]) return false;
+    }
+    return true;
+  };
+  const _consistent = want === got || _isSuffix(want, got);
+  if (want && got && !_consistent) {
     const err = 'category_mismatch_on_recon: want=' + want + ' got=' + got;
     console.log('[侦察] ❌ ' + err);
     prof.reconError = err;
