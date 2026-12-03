@@ -2710,28 +2710,34 @@ export async function fillSkuRowsCDP(page, P, { rounds = 2, step = 120, pauseMs 
           }
         }
         if (!sticky) for (const v of D0) if (text.includes(String(v ?? ""))) { sticky = v; break; }
-        // ★ N 维行键：第 1 维用 sticky（合并单元格），其余维逐列在行文本里找值
-        if (!sticky) continue;
-        const _parts = [sticky];
-        let _allFound = true;
-        for (let di = 1; di < DALL.length; di++) {
+        // ★ 行键（N 维）：合并单元格（rowspan）只在首行有值 → 每维各自 sticky
+        //   实测：颜色分类 rowspan=4、厚度 rowspan=2；厚度列文本是 "4mm" 而值是 "4"
+        const _tds = [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim());
+        const _matchTd = (v) => {
+          const vv = String(v ?? "").trim();
+          if (!vv) return false;
+          return _tds.some((t) => {
+            if (!t) return false;
+            if (t === vv) return true;
+            // "4mm".startsWith("4") 且长度差 ≤3（排除 "120x160cm" 这类长文本误配）
+            return t.startsWith(vv) && t.length <= vv.length + 3;
+          });
+        };
+        // 每维独立 sticky：本行能找到就更新，找不到沿用上一行（合并单元格）
+        if (!stepFn.dimCur) stepFn.dimCur = new Array(DALL.length).fill("");
+        const _cur = stepFn.dimCur;
+        for (let di = 0; di < DALL.length; di++) {
           const arr = DALL[di] || [];
-          let got = "";
-          for (let i = 0; i < arr.length; i++) if (text.includes(arr[i])) { got = arr[i]; break; }
-          if (!got) {
-            // 退化：用截断 token 再试（尺寸类常带括号后缀）
-            for (let i = 0; i < arr.length; i++) {
-              const tk = (() => { const x = String(arr[i] ?? ""); const k = x.search(/[*（(【\[]/); return k > 0 ? x.slice(0, k) : x; })();
-              if (!tk || tk === arr[i]) continue;
-              if (arr.filter((x) => (() => { const y = String(x ?? ""); const k = y.search(/[*（(【\[]/); return k > 0 ? y.slice(0, k) : y; })() === tk).length > 1) continue;
-              if (text.includes(tk)) { got = arr[i]; break; }
-            }
+          let hit = "";
+          for (let i = 0; i < arr.length; i++) {
+            if (_matchTd(arr[i])) { hit = String(arr[i]); break; }
           }
-          if (!got) _allFound = false;
-          _parts.push(got);
+          if (hit) _cur[di] = hit;
         }
-        if (!_allFound) continue;
-        const key = _parts.join("|");
+        // 第一维必须有值（否则说明还没进入该分组）
+        if (!_cur[0]) continue;
+        if (_cur.some((v) => !v)) continue;
+        const key = _cur.join("|");
         const w = wmap.get(key);
         if (!w) continue;
         // ★ 价格表实时识别（不写死列位置）：读表头那一行，按列名匹配关键词 → 得到「输入列」顺序
@@ -2937,9 +2943,23 @@ export function makeStickyMapRow(dimNames, skuByKey) {
   const dimValues = dimNames.map((d) => [...new Set(Object.values(skuByKey).map((s2) => String(s2[d] ?? "").trim()).filter(Boolean))]);
   const sticky = dimNames.map(() => "");
   return {
-    map(text, inputs) {
+    map(text, inputs, tds) {
+      // ★ 与 ⑦ 填值同款匹配：优先按 td 单元格（精确 / startsWith 且长度差≤3），
+      //   只在拿不到 tds 时退回整行 includes（合并单元格行靠 sticky 补齐）
+      const _hasTds = Array.isArray(tds) && tds.length > 0;
+      const _hit = (v) => {
+        const vv = String(v ?? "").trim();
+        if (!vv) return false;
+        if (!_hasTds) return text.includes(vv);
+        return tds.some((t) => {
+          const tt = String(t || "").trim();
+          if (!tt) return false;
+          if (tt === vv) return true;
+          return tt.startsWith(vv) && tt.length <= vv.length + 3;   // "4mm" 匹配 "4"
+        });
+      };
       dimValues.forEach((vals, di) => {
-        for (const v of vals) if (text.includes(v)) { sticky[di] = v; break; }
+        for (const v of vals) if (_hit(v)) { sticky[di] = v; break; }
       });
       let best = null;
       let bestScore = -1;
@@ -2948,7 +2968,7 @@ export function makeStickyMapRow(dimNames, skuByKey) {
         let score = 0;
         let all = true;
         parts.forEach((pp, i) => {
-          if (pp && text.includes(pp)) score += pp.length + 10;
+          if (pp && _hit(pp)) score += pp.length + 10;
           else if (sticky[i] && sticky[i] === pp) score += pp.length;
           else all = false;
         });
@@ -3016,15 +3036,24 @@ export async function readAllSkuRows(page, { rowFilter = null, mapRow = null, st
   }
   return false;
 })();
-          return { text: (tr.textContent || "").replace(/\s+/g, " ").trim(), vals, img };
+          return {
+            text: (tr.textContent || "").replace(/\s+/g, " ").trim(),
+            vals,
+            img,
+            // ★ td 文本列表：N 维行匹配靠它做精确比较（合并单元格行也能靠 sticky 补齐）
+            tds: [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim()),
+          };
         });
     }).catch(() => []);
     for (const r of rows) {
       if (rowFilter && !rowFilter(r.text)) continue;
-      const mapped = mapRow ? mapRow(r.text, r.vals) : { text: r.text, inputs: r.vals };
+      const mapped = mapRow ? mapRow(r.text, r.vals, r.tds) : { text: r.text, inputs: r.vals };
       if (!mapped) continue;
       mapped.hasImg = r.img;
-      const key = mapped.key || r.text.slice(0, 80);
+      // ★ 去重 key：映射成功用维度 key；映射失败时用「td 内容 + 输入值」签名
+      //   原来用 r.text.slice(0,80) → 合并单元格的相邻行 text 相同 → 被误去重（3 维实测 8 行只剩 4）
+      const _sig = Array.isArray(r.tds) && r.tds.length ? r.tds.join("\u00a7") + "##" + (r.vals || []).join("\u00a7") : "";
+      const key = mapped.key || _sig || r.text.slice(0, 80);
       if (!seen.has(key)) seen.set(key, mapped);
       else {
         const prev = seen.get(key);
@@ -3220,7 +3249,7 @@ export async function countPreviewCells(page, P) {
   }
   const map = SKUS.length && DIMS.length > 1 ? makeStickyMapRow(DIMS, skuByKey) : null;
   const scanned = await readAllSkuRows(page, {
-    mapRow: map ? (t, v) => map.map(t, v) : null,
+    mapRow: map ? (t, v, tds) => map.map(t, v, tds) : null,
     step: 200,
     pauseMs: 160,
     expectedRows: SKUS.length,
@@ -3556,12 +3585,13 @@ export async function validateForm(page, P) {
   const DIMS0 = P.dimensions || [];
   const SKUS0 = P.skus || [];
   const skuByKey0 = {};
-  const _vk = (s2) => (DIMS0.length > 1 ? `${s2[DIMS0[0]]}|${s2[DIMS0[1]]}` : String(s2[DIMS0[0]] ?? ""));
+  // ★ N 维 key（3 维时必须是 颜色|厚度|尺寸，写死两维会让一半 SKU 匹配不上）
+  const _vk = (s2) => DIMS0.map((d) => String(s2[d] ?? "")).join("|");
 for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
   let scanned = { rows: [], count: 0 };
   if (SKUS0.length) {
     const stickyMap = makeStickyMapRow(DIMS0, skuByKey0);
-    scanned = await readAllSkuRows(page, { mapRow: (t, v) => stickyMap.map(t, v), step: 200, pauseMs: 150, expectedRows: SKUS0.length }).catch(() => scanned);
+    scanned = await readAllSkuRows(page, { mapRow: (t, v, tds) => stickyMap.map(t, v, tds), step: 200, pauseMs: 150, expectedRows: SKUS0.length }).catch(() => scanned);
   }
   const pkg = await packagingLabelState(page).catch(() => null);
 
@@ -3714,7 +3744,13 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
   // 类目自带「颜色分类」承载第一维时，规格类型只剩第二维（尺寸）
   const BUILTIN_COLOR = (raw.colorCatCount || 0) > 0 && /颜色/.test(String(DIMS[0] || ""));
   if (BUILTIN_COLOR) {
-    add("spec_types", normDim(raw.type1) === normDim(DIMS[1]) ? "pass" : "fail", "颜色分类(自带)/" + raw.type1);
+    // ★ 3 维时 DIMS[1] 是"厚度"（也是自带区），真正的规格类型是最后一个维度（尺寸）
+    const _specDim = DIMS.filter((d, i) => i > 0).filter((d) => {
+      const dn = normDim(d);
+      return !/颜色/.test(dn) && !/厚度/.test(dn);
+    });
+    const _wantSpec = _specDim.length ? _specDim[_specDim.length - 1] : DIMS[DIMS.length - 1];
+    add("spec_types", normDim(raw.type1) === normDim(_wantSpec) ? "pass" : "fail", "颜色分类(自带)/" + raw.type1 + (normDim(raw.type1) === normDim(_wantSpec) ? "" : " 期望:" + _wantSpec));
     add("spec_values_dim1", (raw.colorCatCount || 0) >= V0.length ? "pass" : "fail", "颜色分类 " + (raw.colorCatCount || 0) + "/" + V0.length);
     add("spec_values_dim2", (V1.length === 0 || (raw.dim1 || []).length >= V1.length) ? "pass" : "fail", JSON.stringify(raw.dim1 || []) + (V1.length === 0 ? "(单规格无第二维)" : ""));
   } else {
@@ -3762,7 +3798,7 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
 
   // ── 数值级校验（移植插件的 11 项）──
   const numv = (x) => Number(String(x ?? "").replace(/[^\d.-]/g, ""));
-  const expectKeys = SKUS0.map((s2) => (DIMS0.length > 1 ? `${s2[DIMS0[0]]}|${s2[DIMS0[1]]}` : String(s2[DIMS0[0]] ?? "")));
+  const expectKeys = SKUS0.map((s2) => DIMS0.map((d) => String(s2[d] ?? "")).join("|"));
   const gotKeys = scanned.rows.map((r) => r.key);
   const missKeys = expectKeys.filter((k) => !gotKeys.includes(k));
   add("scroll_coverage", missKeys.length === 0 ? "pass" : "fail", `读回 ${gotKeys.length}/${expectKeys.length}` + (missKeys.length ? ` 缺:${missKeys.slice(0, 3).join(",")}` : ""));
