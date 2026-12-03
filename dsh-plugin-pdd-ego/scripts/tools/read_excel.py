@@ -264,7 +264,19 @@ def parse(path):
     #   - 有 __skuSpecTypeN 的列 → 真维度（以它为准）
     #   - 只有自带区 key（如 {"key":"厚度"}）的列 → 不算维度
     if meta_key:
-        _spec_ci = sorted([ci for ci, k in meta_key.items() if str(k).startswith('__skuSpecType')])
+        # ★ dimensions 必须是「**全矩阵维度**」= 真维度(__skuSpecTypeN) + 自带区列(颜色分类/厚度)
+        #   只用真维度会导致多色 SKU 丢行（实测：2色×2尺 → 表格 4 行但只填 2 行）
+        #   自带区是否建规格类型由 run_listing 侧的 coveredByBuiltin 判断（不是靠 dimensions 少列）
+        _FIXED1 = {"__productId", "mainImages", "title", "brand", "referencePrice",
+                   "detailImages", "skuPreviewImage", "skuStock", "skuGroupPrice",
+                   "skuSinglePrice", "skuCode", "goodsCode"}
+        # 规格区列 = R3 表头里出现的列（颜色分类/厚度/尺寸）
+        #   属性列只在 R2 有表头、不在 R3 → 不会被误算
+        _r3_names = set(sku_hdr.keys())
+        _spec_ci = sorted([
+            ci for ci, k in meta_key.items()
+            if str(k).startswith('__skuSpecType') or (str(k) in _r3_names and str(k) not in _FIXED1)
+        ])
         if _spec_ci:
             _names = []
             for ci in _spec_ci:
@@ -282,7 +294,31 @@ def parse(path):
                 if nm:
                     _names.append(nm)
             if _names:
-                dim_names = _names
+                # ★ 单值列不进矩阵维度：厚度这种「所有 SKU 都是 4」的列只是自带区填充，
+                #   算进 dimensions 会让表格多一维、填值行数错乱（实测 2色×2尺 只填 2 行）
+                #   真维度(__skuSpecTypeN) 永远保留；自带区列只有 ≥2 个不同值才算矩阵维度
+                _spec_cols = {ci: k for ci, k in meta_key.items()}
+                _kept = []
+                for _nm in _names:
+                    _ci = None
+                    for _k3, _v3 in {**sku_hdr, **hdr}.items():
+                        if _k3 == _nm and isinstance(_v3, int):
+                            _ci = _v3
+                            break
+                    _key = str(meta_key.get(_ci, "")) if _ci is not None else ""
+                    if _key.startswith("__skuSpecType"):
+                        _kept.append(_nm)          # 真维度：一定保留
+                        continue
+                    # 自带区：统计数据行唯一值
+                    _vals = set()
+                    for _r in range(5, min(ws.max_row + 1, 200)):
+                        _v = ws.cell(row=_r, column=(_ci + 1)).value if _ci is not None else None
+                        if _v is not None and str(_v).strip():
+                            _vals.add(str(_v).strip())
+                    if len(_vals) >= 2:
+                        _kept.append(_nm)          # 多值自带区：参与矩阵
+                if _kept:
+                    dim_names = _kept
 
     dim_names = sorted(dim_names, key=_dim_column)
 

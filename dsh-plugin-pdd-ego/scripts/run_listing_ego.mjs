@@ -98,8 +98,11 @@ const P = D.product;
 if (!P.brand) P.brand = "祺讯"; // 数据缺品牌时用默认品牌（与 builder 默认一致）
 const DIMS = P.dimensions;
 const SKUS = P.skus;
-const V0 = [...new Set(SKUS.map((s) => String(s[DIMS[0]] ?? "")))];
-const V1 = [...new Set(SKUS.map((s) => String(s[DIMS[1]] ?? "")))];
+// ★ 维度值数组：支持 N 维（3 维如 颜色分类+厚度+尺寸）
+//   原来只算 V0/V1，第 3 维没有值数组 → ⑥ 会报「维度「尺寸」没有值 → 不建规格类型」
+const VN = DIMS.map((d) => [...new Set(SKUS.map((s) => String(s[d] ?? "")))]);
+const V0 = VN[0] || [];
+const V1 = VN[1] || [];
 const posix = (p) => String(p || "").replace(/\\/g, "/");
 const colorToFile = {};
 for (const sk of SKUS) if (!colorToFile[sk[DIMS[0]]]) colorToFile[sk[DIMS[0]]] = posix(sk.preview);
@@ -371,7 +374,7 @@ const dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, { tim
   const DIM_HAVE = [];
   const DIM_HAVE_VALS = [];
   for (let i = 0; i < DIMS.length; i++) {
-    const vals = ([V0, V1][i] || []).filter((x) => String(x || "").trim());
+    const vals = ((VN[i] || [])).filter((x) => String(x || "").trim());
     if (!vals.length) {
       console.log("[上架]", stamp(), "⑤d 维度「" + DIMS[i] + "」没有值 → 跳过对应自带区");
       continue;
@@ -449,7 +452,7 @@ const SPEC_IDX = [];
 for (let i = 0; i < DIM_PAGE.length; i++) {
   const d = DIM_PAGE[i];
   if (coveredByBuiltin(d)) continue;               // 已由自带区承载 → 不建规格类型
-  const vals = [V0, V1][i] || [];
+  const vals = VN[i] || [];   // ★ 支持 N 维
   if (!Array.isArray(vals) || vals.filter((x) => String(x || "").trim()).length === 0) {
     console.log("[上架]", stamp(), "⑥ 维度「" + d + "」没有值 → 不建规格类型");
     continue;                                       // ★ 素材包里该维度没值 → 不新增规格类型
@@ -457,7 +460,7 @@ for (let i = 0; i < DIM_PAGE.length; i++) {
   SPEC_IDX.push(i);
 }
 const SPEC_DIMS = SPEC_IDX.map((i) => DIM_PAGE[i]);
-const SPEC_VALS = SPEC_IDX.map((i) => [V0, V1][i] || []);
+const SPEC_VALS = SPEC_IDX.map((i) => VN[i] || []);   // ★ 支持 N 维
 const SPEC_EXPECT = (V0 || []).length * (V1 || []).length;
 console.log("[上架]", stamp(), "⑥ 规格维度 =", JSON.stringify({ page: DIM_PAGE, build: SPEC_DIMS, expectRows: SPEC_EXPECT }));
 // ★ 素材包规格区没值（无维度）或全部由自带区承载 → 无需新增规格类型，直接跳过 ⑥

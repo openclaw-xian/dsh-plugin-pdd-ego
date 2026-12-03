@@ -53,7 +53,9 @@ def precheck(dims, vals):
                 probs.append("非法字符:" + " ".join(ill))
             if probs:
                 bad.append((dim, s, probs))
-    if len(vals) != len(dims):
+    # ★ rows 直通模式允许 dims > 组值数（如 3 维：颜色分类+厚度+尺寸，逐行给 i0/i1）
+    #   只有「笛卡尔积模式」（dims<=2）才需要组值数完全配对
+    if len(vals) != len(dims) and len(dims) <= 2:
         bad.append(("(结构)", "dimensions=%d 组值=%d" % (len(dims), len(vals)),
                     ["维度数与取值组数不一致，多出的维度不会被预检"]))
     return bad
@@ -233,10 +235,19 @@ def main():
         rows = []
         for r in cfg["rows"]:
             _extra = {k: v for k, v in r.items() if k not in _RESERVED and v not in (None, '')}
+            # ★ 维度优先用 rows 里的直接值（3 维时 i0/i1 不够用）
+            _dim_vals = {}
+            for _d in dims:
+                if _d in r and str(r[_d]).strip():
+                    _dim_vals[_d] = str(r[_d]).strip()
+            if not _dim_vals:
+                _dim_vals = {dims[0]: v0[r["i0"]]}
+                if v1 and len(dims) > 1:
+                    _dim_vals[dims[1]] = v1[r["i1"]]
+
             rows.append({
                 **_extra,
-                dims[0]: v0[r["i0"]],
-            **({dims[1]: v1[r["i1"]]} if (v1 and len(dims) > 1) else {}),
+                **_dim_vals,
                 "stock": r.get("stock", cfg.get("stock", 500)),
                 "group_price": r["group_price"], "single_price": r["single_price"],
                 "code": r["code"],

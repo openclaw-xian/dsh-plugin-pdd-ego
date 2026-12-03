@@ -179,9 +179,11 @@ def main():
         pv_path = os.path.join(sku_dir, pv) if pv and not os.path.isabs(pv) else pv
         # ★ 自带区字段（如 颜色分类/厚度）也带上：上架 ⑤d 要用
         _RESERVED = {'preview', 'stock', 'group_price', 'single_price', 'code', 'goods_code'}
+        # ★ 所有非 SKU 字段都带上（含 dimensions 字段本身）：
+        #   rows 直通模式下 build_product 优先用这些直接值，避免 3 维时 i0/i1 不够用
         _extra = {
             k: v for k, v in s.items()
-            if k not in _RESERVED and k not in dims and v not in (None, '')
+            if k not in _RESERVED and v not in (None, '')
         }
         rows.append({
             **_extra,
