@@ -239,6 +239,28 @@ pdd_ego_xlsx_to_product({ assets: "<包目录>" })
    - 六个图片目录（商品轮播图 / 商品详情 / 白底图 / 规格图片 / 商品视频 / SKU模板）
 3. 用户填标题·价格·属性·规格值 + 丢图 → `pdd_ego_xlsx_to_product` → `pdd_ego_run_listing`
 
+### ⚠️ specTypes 抓取的两条铁律（2026-12-03 修复）
+
+1. **先读页面已有值**：很多类目进发布页就白给了规格类型（如墙贴 `尺寸`/`款式`）。
+   `dumpCategoryProfile` 现在**先读 `input[placeholder^="规格类型"]` 的 value** 作为第一来源，
+   再尝试点「添加规格类型」读枚举；返回空时写 `specTypesSource`（`existing` / `button_not_found` / `no_type_input` / `enum`）。
+   > 不要把它当"平台没有规格类型"。
+2. **读 option 必须限定在当前浮层**：全局 `querySelectorAll('[role=option]')` 会读到上一条属性（如风格）下拉的残留
+   → 实测地毯类目因此混进 9 个风格词（39 项）。现在只读「紧贴规格类型 input 下方 + 左边缘对齐」的浮层。
+
+### 素材包的必填与规格列（2026-12-03 修复）
+
+- **必填属性**：`make_pack` 的 R4 `required` 用 `profile.attrs[].required`（平台标「重要」），
+  表头会加 `* ` 前缀（`* 毯重`）。**不要**只看 `★` 前缀。
+- **厚度/宽度/长度/克重/重量** 已加入 `read_excel` 的 `DIM_CANDIDATES` → 可作为规格维度列。
+  > 之前它不在白名单，导致地毯类目的「厚度」自带区建列后被静默丢弃。
+
+### 素材包规范与模板
+
+- 格式规范全文：`docs/素材包出包规范.md`
+- 空模板：`docs/templates/素材包模板.xlsx`；生成器 `scripts/tools/make_template.py`
+- **素材包目录里只留一个 `商品信息.xlsx`**（备份放包外，否则 `xlsx_to_product` 会读到备份）
+
 **实现要点（改这块前必读，2026-12-01 实测结论）**
 - **属性定位必须用平台结构**：`[data-testid="beast-core-form-item"][id^="basic.propertys."]`
   → `item.querySelector("label")` 取属性名（去掉「重要」前缀 = 必填）、`item.querySelector("input")` 取控件；
