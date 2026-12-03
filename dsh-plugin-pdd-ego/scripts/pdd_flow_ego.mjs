@@ -2230,30 +2230,31 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
 
   // ③ 复选框 + 数值
   const fillCheckboxZone = async (zone, values) => {
-    // 复选框型（厚度等）：**不要点勾选框** —— 填了数字平台会自动勾上；没值也勾不上。
-    // 值来源：attributes[zone.label] > attributes["厚度"] > 维度值 values[0]
+    // 复选框型（厚度等）—— ★ 多值：在**多个数字输入框**里分别填，填了就自动勾上（不用点选框）
+    //   截图实测：☑4mm ☑6mm ☑8mm ☐自定义厚度 → 有多个框，逐个填即可
+    //   值来源：维度值 values（多值优先） > attributes[zone.label] > attributes["厚度"]
     const MODE = String(opts && opts.checkboxValue ? opts.checkboxValue : "auto").toLowerCase();
-    const tv = MODE === "skip"
-      ? ""
-      : String(
-          (attributes && ((attributes[zone.label] || [])[0] || (attributes["厚度"] || [])[0])) ||
-            (values || [])[0] ||
-            "",
-        ).trim();
-    const cb = await locateCheckbox(zone.label).catch(() => null);   // 只用于回报状态，不点击
-    let wrote = null;
-    if (tv) {
-      const pos = await locateValueBox({ ...zone, placeholders: (zone.placeholders || []).filter((p) => /厚度|自定义/.test(p)) }, 0);
-      if (pos) {
-        await page.mouse.click(pos.x, pos.y, { label: "builtin-val " + zone.label });
-        await sleep(200);
-        await page.keyboard.insertText(tv.replace(/[^\d.]/g, "") || tv);
-        await sleep(500);
-        await page.keyboard.press("Tab").catch(() => {});
-        wrote = tv;
-      }
+    let wants = (values || []).map((x) => String(x).trim()).filter(Boolean);
+    if (!wants.length) {
+      const a1 = (attributes && ((attributes[zone.label] || [])[0] || (attributes["厚度"] || [])[0])) || "";
+      if (a1) wants = [String(a1).trim()];
     }
-    return { mode: "checkbox", checked: !!cb, value: wrote };
+    if (MODE === "skip") wants = [];
+
+    const phs = (zone.placeholders || []).filter((p) => /厚度|自定义/.test(p));
+    const filled = [];
+    for (let k = 0; k < wants.length; k++) {
+      const pos = await locateValueBox({ ...zone, placeholders: phs }, k);
+      if (!pos) break;
+      await page.mouse.click(pos.x, pos.y, { label: "builtin-val " + zone.label + " #" + (k + 1) });
+      await sleep(200);
+      await page.keyboard.insertText(String(wants[k]).replace(/[^\d.]/g, "") || String(wants[k]));
+      await sleep(400);
+      await page.keyboard.press("Tab").catch(() => {});
+      filled.push(wants[k]);
+    }
+    const cb = await locateCheckbox(zone.label).catch(() => null);
+    return { mode: "checkbox", checked: !!cb, filled, value: filled.join(",") || null };
   };
 
   // ④ 维度 → 自带区
@@ -2658,8 +2659,8 @@ export async function fillSkuRowsCDP(page, P, { rounds = 2, step = 120, pauseMs 
   const dimNames = P.dimensions || [];
   const skus = P.skus || [];
   // ★ 单维（1 个维度）时行键只取第一维，不再拼出 "值|undefined"
-  const _keyOf = (s2) =>
-    dimNames.length > 1 ? `${s2[dimNames[0]]}|${s2[dimNames[1]]}` : String(s2[dimNames[0]] ?? "");
+  // ★ N 维（颜色分类|厚度|尺寸…）：单维只取第一维，多维全拼
+  const _keyOf = (s2) => dimNames.map((d) => String(s2[d] ?? "")).join("|");
   const want = skus.map((s2) => [_keyOf(s2), s2]);
   const D0 = [...new Set(skus.map((s2) => String(s2[dimNames[0]] ?? "")))];
   // ★ 单规格（1 个维度）时 D1/T1 退化为「空串」，不再取 dimNames[1]（undefined 会让后面匹配失败）
@@ -2667,10 +2668,12 @@ export async function fillSkuRowsCDP(page, P, { rounds = 2, step = 120, pauseMs 
   const tok = (v) => { const x = String(v ?? ""); const i = x.search(/[*（(【\[]/); return i > 0 ? x.slice(0, i) : x; };
   const T1 = dimNames.length > 1 ? D1.map(tok) : [""];
   const expected = skus.reduce((a, s2) => a + (Number(s2.stock) || 0), 0);
-  const args = { D0, D1, T1, want, step, pauseMs };
+  // 每个维度的全部取值（N 维表格行匹配用）
+  const DALL = dimNames.map((d) => [...new Set(skus.map((s2) => String(s2[d] ?? "")))]);
+  const args = { D0, D1, T1, DALL, want, step, pauseMs };
 
   const FN = `async (a) => {
-    const { D0, D1, T1, want, step, pauseMs } = a;
+    const { D0, D1, T1, DALL, want, step, pauseMs } = a;
     const wmap = new Map(want);
     const norm = (x) => { const y = Number(String(x ?? "").trim()); return Number.isFinite(y) ? y.toFixed(4) : String(x ?? "").trim(); };
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
@@ -2696,20 +2699,39 @@ export async function fillSkuRowsCDP(page, P, { rounds = 2, step = 120, pauseMs 
     const stepFn = () => {
       for (const tr of [...document.querySelectorAll("tbody tr")]) {
         const text = (tr.textContent || "").replace(/\s+/g, " ").trim();
-        for (const v of D0) if (text.includes(v)) { sticky = v; break; }
-        let d1 = "";
-        for (let i = 0; i < D1.length; i++) if (text.includes(D1[i])) { d1 = D1[i]; break; }
-        if (!d1) for (let i = 0; i < D1.length; i++) {
-          const tk = T1[i];
-          if (!tk || tk === D1[i]) continue;
-          if (T1.filter((x) => x === tk).length > 1) continue;
-          if (text.includes(tk)) { d1 = D1[i]; break; }
+        const _tds0 = [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim());
+        for (const v of D0) {
+          const vv = String(v ?? "").trim();
+          if (!vv) continue;
+          // 优先：某个 td 完全等于值；否则退回整行 includes
+          if (_tds0.some((t) => t === vv || t.startsWith(vv + " ") || t.startsWith(vv + "（") || t.startsWith(vv + "("))) {
+            sticky = v;
+            break;
+          }
         }
-        // ★ 单维（D1 == [""]）时不再要求 d1：直接用 sticky 当键
-        const _single = D1.length === 1 && D1[0] === "";
+        if (!sticky) for (const v of D0) if (text.includes(String(v ?? ""))) { sticky = v; break; }
+        // ★ N 维行键：第 1 维用 sticky（合并单元格），其余维逐列在行文本里找值
         if (!sticky) continue;
-        if (!_single && !d1) continue;
-        const key = _single ? sticky : sticky + "|" + d1;
+        const _parts = [sticky];
+        let _allFound = true;
+        for (let di = 1; di < DALL.length; di++) {
+          const arr = DALL[di] || [];
+          let got = "";
+          for (let i = 0; i < arr.length; i++) if (text.includes(arr[i])) { got = arr[i]; break; }
+          if (!got) {
+            // 退化：用截断 token 再试（尺寸类常带括号后缀）
+            for (let i = 0; i < arr.length; i++) {
+              const tk = (() => { const x = String(arr[i] ?? ""); const k = x.search(/[*（(【\[]/); return k > 0 ? x.slice(0, k) : x; })();
+              if (!tk || tk === arr[i]) continue;
+              if (arr.filter((x) => (() => { const y = String(x ?? ""); const k = y.search(/[*（(【\[]/); return k > 0 ? y.slice(0, k) : y; })() === tk).length > 1) continue;
+              if (text.includes(tk)) { got = arr[i]; break; }
+            }
+          }
+          if (!got) _allFound = false;
+          _parts.push(got);
+        }
+        if (!_allFound) continue;
+        const key = _parts.join("|");
         const w = wmap.get(key);
         if (!w) continue;
         // ★ 价格表实时识别（不写死列位置）：读表头那一行，按列名匹配关键词 → 得到「输入列」顺序
