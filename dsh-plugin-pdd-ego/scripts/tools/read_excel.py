@@ -574,7 +574,7 @@ def parse(path):
             )
         # brand empty → 无品牌 (common PDD default)
         if not product.get("brand") or str(product.get("brand")).strip() in ("", "None"):
-            product["brand"] = "无品牌"
+            product["brand"] = "无品牌/无注册商标"   # ★ B19：平台落地文案就是这个（不是「无品牌」）
 
         for img in (product.get("main_images") or []):
             img = img.strip()

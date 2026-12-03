@@ -491,6 +491,50 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
 }
 
   // ⑦ 填 12 行
+  // ★ B21：⑤d 填完自带区后，平台**异步重建** SKU 表格。
+  //   表格行数没到齐就开始 CDP 填值 → 只能填到当前渲染的那几行（实测 4 行只填 2 行）
+  {
+    // ★★ B21：⑤d 里的厚度/颜色输入框需要**失焦**才提交，
+    //   不失焦则平台不重建 SKU 表格（实测等 15s 表格仍只有 2 行，跑完后才变 4 行）
+    // ★ 必须用**真实鼠标**点空白处：page.evaluate 里的 blur()/body.click() 是合成事件，React 不响应
+    //   （实测：不点空白 → 价格表一直 2 行；⑨ 填参考价时真实 blur 后才变 4 行）
+    {
+      const _pos = await page
+        .evaluate(() => {
+          const n = (e) => (e && (e.innerText || e.textContent) ? String(e.innerText || e.textContent).replace(/\s+/g, " ").trim() : "");
+          const vis = (e) => !!(e && e.offsetParent);
+          // 找页面上安全的空白点（优先「商品说明/图片要求」这类纯文字元素）
+          const safe = [...document.querySelectorAll("div,span,p")].filter(
+            (e) => vis(e) && !e.querySelector("input,button,textarea") && n(e).length > 0 && n(e).length < 40,
+          );
+          const el = safe.find((e) => /\u5546\u54c1\u8f6e\u64ad\u56fe|\u56fe\u7247\u8981\u6c42|\u8bf7\u586b\u5199|\u53c2\u8003\u4ef7/.test(n(e)));
+          const t = el || safe[Math.floor(safe.length / 2)];
+          if (!t) return null;
+          t.scrollIntoView({ block: "center" });
+          const r = t.getBoundingClientRect();
+          return { x: Math.round(r.x + Math.min(20, r.width / 2)), y: Math.round(r.y + r.height / 2) };
+        })
+        .catch(() => null);
+      if (_pos) {
+        await page.mouse.click(_pos.x, _pos.y, { label: "blur-before-7" }).catch(() => {});
+        console.log("[上架]", stamp(), "⑦ 前真实鼠标点空白触发 blur =", JSON.stringify(_pos));
+      }
+    }
+    await sleep(1200);
+
+    const _wantRows = Number(SPEC_EXPECT) || SKUS.length;
+    const _t0 = Date.now();
+    let _lastN = -1;
+    while (Date.now() - _t0 < 30000) {
+      _lastN = await page
+        .evaluate(() => [...document.querySelectorAll("tbody tr")].filter((tr) => tr.offsetParent).length)
+        .catch(() => 0);
+      if (_lastN >= _wantRows) break;
+      await sleep(300);
+    }
+    console.log("[上架]", stamp(), "⑦ 表格就绪 =", _lastN + "/" + _wantRows);
+  }
+
   // 默认走 CDP 一次性（插件同算法、速度快 ~2-4 倍）；失败自动退回 Node 逐行
   const USE_CDP_FILL = CFG.cdpFill !== false;
   const t7 = Date.now();
@@ -512,11 +556,57 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
     fr = await fillSkuRowsAndVerify(page, P);
     fr.method = "node_stepping";
   }
+
+  // ★★ B21：平台会在填值过程中**重建 SKU 表格**（实测：⑤d 后表格 2 行，
+  //   填完值后才变 4 行）。所以不能只填一轮 → 没覆盖齐就**补填**（最多 3 轮）
+  {
+    const _expect = Number(fr.expected) || SKUS.reduce((a, s2) => a + (Number(s2.stock) || 0), 0);
+    let _try = 0;
+    while ((Number(fr.stockSum) || 0) < _expect && _try < 3) {
+      _try++;
+      await sleep(2500);
+      const _rowsNow = await page
+        .evaluate(() => [...document.querySelectorAll("tbody tr")].filter((tr) => tr.offsetParent).length)
+        .catch(() => 0);
+      const _again = await fillSkuRowsCDP(page, P, { timeoutMs: 120000 }).catch(() => null);
+      const _sum = _again && Number(_again.stockSum) ? Number(_again.stockSum) : 0;
+      console.log(
+        "[上架]", stamp(), "⑦ 补填第", _try, "轮 = 表格", _rowsNow, "行 · covered", (_again && _again.covered) || 0,
+        "· 库存", _sum + "/" + _expect,
+      );
+      if (_again && (_again.covered || 0) >= SKUS.length) {
+        fr = { ..._again, method: (fr.method || "") + "+refill" };
+        break;
+      }
+      if (_sum > (Number(fr.stockSum) || 0)) fr = { ...fr, ..._again, method: (fr.method || "") + "+refill" };
+      else break;   // 再填也不涨 → 停
+    }
+  }
+
   fr.wallMs = Date.now() - t7;
   console.log("[上架]", stamp(), "⑦ 填值 =", JSON.stringify(fr), "| 库存合计=" + fr.stockSum + "/" + fr.expected);
   await shot("⑦ 填值");
 
   // ⑧ 预览图 + ⑧b 正向核验
+
+// ★★ B21：表格在 ⑧/⑧ 之后才重建到全部行（实测：⑦ 时 2 行，⑩ 时 4 行）
+//   → ⑧b 后检查一次：若之前只填了部分行，这里补填
+{
+  const _exp2 = Number(fr.expected) || SKUS.reduce((a, s2) => a + (Number(s2.stock) || 0), 0);
+  if ((Number(fr.stockSum) || 0) < _exp2) {
+    const _rowsAfter8 = await page
+      .evaluate(() => [...document.querySelectorAll("tbody tr")].filter((tr) => tr.offsetParent).length)
+      .catch(() => 0);
+    console.log("[上架]", stamp(), "⑧b 表格行数 =", _rowsAfter8, "· 已填库存", fr.stockSum + "/" + _exp2, "→ 补填");
+    const _again2 = await fillSkuRowsCDP(page, P, { timeoutMs: 120000 }).catch(() => null);
+    if (_again2 && (Number(_again2.stockSum) || 0) > (Number(fr.stockSum) || 0)) {
+      fr = { ...fr, ..._again2, method: (fr.method || "") + "+after8" };
+      console.log("[上架]", stamp(), "⑧b 补填 = covered", _again2.covered, "· 库存", _again2.stockSum + "/" + _exp2);
+    } else {
+      console.log("[上架]", stamp(), "⑧b 补填无效果 =", JSON.stringify(_again2 && { covered: _again2.covered, stockSum: _again2.stockSum }));
+    }
+  }
+}
   const pv = await stepRetry("⑧ 预览图", () => uploadMissingPreviews(page, P, { colorToFile }));
   console.log("[上架]", stamp(), "⑧ 预览图 =", JSON.stringify(pv));
   await shot("⑧ 预览图");

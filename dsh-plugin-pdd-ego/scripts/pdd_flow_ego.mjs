@@ -330,8 +330,23 @@ export async function searchCategory(page, categoryText, { keyword = "", timeout
 
 /** 点「下一步」进表单并等表单骨架就绪 */
 export async function goNextToForm(page, { timeoutMs = 30000 } = {}) {
-  const clicked = await clickText(page, "下一步", { exact: false, timeoutMs });
+  // ★ B15：平台偶发「推荐使用以下分类 / 没有满意的推荐结果？手动选择商品分类」面板，
+  //   直接点「下一步」会被它挡住 → 先等面板消失 / 再重试点几次
+  const _waitReco = await waitUntil(
+    async () =>
+      page
+        .evaluate(() => {
+          const n = (x) => (x || '').replace(/\s+/g, ' ').trim();
+          const t = n(document.body.innerText);
+          return /(没有满意的推荐结果|推荐使用以下分类)/.test(t) ? null : true;
+        })
+        .catch(() => true),
+    { timeoutMs: 12000, intervalMs: 500, label: 'reco-panel-gone' },
+  ).catch(() => null);
+
+  let clicked = await clickText(page, '下一步', { exact: false, timeoutMs });
   const deadline = Date.now() + 45000;
+  let _retry = 0;
   let last = null;
   while (Date.now() < deadline) {
     const ready = await page.evaluate(() => {
@@ -356,6 +371,12 @@ export async function goNextToForm(page, { timeoutMs = 30000 } = {}) {
     });
     last = ready;
     if (ready.onForm && ready.hasCarousel && ready.hasModify) return { ok: true, clicked, ...ready };
+    // ★ B15：没进去且还停在推荐/类目页 → 每 4 秒重试点一次「下一步」（最多 3 次）
+    if (!ready.hasCarousel && _retry < 3 && Date.now() > deadline - 45000 + (_retry + 1) * 4000) {
+      _retry++;
+      console.log('[上架] ② 尚未进表单 → 重试点「下一步」第', _retry, '次');
+      clicked = (await clickText(page, '下一步', { exact: false, timeoutMs: 5000 }).catch(() => clicked)) || clicked;
+    }
     await sleep(500);
   }
   return { ok: false, clicked, ...(last || {}) };
@@ -2250,7 +2271,30 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
       await sleep(200);
       await page.keyboard.insertText(String(wants[k]).replace(/[^\d.]/g, "") || String(wants[k]));
       await sleep(400);
+      // ★★ 关键：必须用**真实鼠标**点一下页面空白处方可触发 blur，
+      //   否则平台不提交这个值 → 价格表只生成前面那一行（实测：厚度填 2 个只生成 1 行）
+      //   （page.evaluate 里的 el.blur()/body.click() 是合成事件，React 不响应）
+      const _blank = await page
+        .evaluate((label) => {
+          const n = (e) => (e && (e.innerText || e.textContent) ? String(e.innerText || e.textContent).replace(/\s+/g, " ").trim() : "");
+          const vis = (e) => !!(e && e.offsetParent);
+          // 优先点该区块的 label 文本（不会触发任何操作，但会 blur）
+          const labs = [...document.querySelectorAll("label,span,div,p")].filter(
+            (e) => vis(e) && !e.querySelector("input") && n(e).startsWith(label) && n(e).length < label.length + 20,
+          );
+          const el = labs[0];
+          if (el) {
+            el.scrollIntoView({ block: "center" });
+            const r = el.getBoundingClientRect();
+            return { x: Math.round(r.x + 12), y: Math.round(r.y + r.height / 2) };
+          }
+          return null;
+        }, zone.label)
+        .catch(() => null);
+      if (_blank) await page.mouse.click(_blank.x, _blank.y, { label: "blur " + zone.label }).catch(() => {});
+      await sleep(500);
       await page.keyboard.press("Tab").catch(() => {});
+      await sleep(300);
       filled.push(wants[k]);
     }
     const cb = await locateCheckbox(zone.label).catch(() => null);
@@ -2736,7 +2780,8 @@ export async function fillSkuRowsCDP(page, P, { rounds = 2, step = 120, pauseMs 
         }
         // 第一维必须有值（否则说明还没进入该分组）
         if (!_cur[0]) continue;
-        if (_cur.some((v) => !v)) continue;
+        // ★ B21：只要第 1 维有值就行——「只有自带区」形态下析建规格类型的维度（如尺寸）在每行都是空的
+        if (!_cur[0]) continue;
         const key = _cur.join("|");
         const w = wmap.get(key);
         if (!w) continue;
@@ -3728,7 +3773,13 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
 
   add("title", raw.title === P.title ? "pass" : "fail", raw.title);
   add("category", (raw.category || "").includes(String(P.category || "").split(">").pop().trim()) ? "pass" : "fail", raw.category);
-  add("brand", raw.brand === String(P.brand || "") ? "pass" : "fail", raw.brand);
+  // ★ B19：平台选「无品牌」后落地为「无品牌/无注册商标」 → 判定要归一化（去掉 "/..." 说明）
+  const _brandNorm = (x) => String(x || "").split("/")[0].replace(/\s+/g, "").trim();
+  add(
+    "brand",
+    _brandNorm(raw.brand) === _brandNorm(P.brand) ? "pass" : "fail",
+    raw.brand + (_brandNorm(raw.brand) === _brandNorm(P.brand) ? "" : " 期望:" + String(P.brand || "")),
+  );
   for (const [k, arr] of Object.entries(P.attributes || {})) {
     const want = String((arr && arr[0]) ?? "");
     if (!(k in (raw.props || {}))) {
@@ -3740,7 +3791,15 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
   }
   const V0 = [...new Set(SKUS.map((s) => String(s[DIMS[0]] ?? "")))];
   // ★ 单维（DIMS 只有 1 个）时 V1 必须为空数组：否则 DIMS[1]=undefined → V1=[""]（长度 1，校验误判 fail）
-  const V1 = DIMS.length > 1 ? [...new Set(SKUS.map((s) => String(s[DIMS[1]] ?? "")))] : [];
+  // ★ B21：DIMS[1] 可能是「厚度」这种自带区（不建规格类型）→ V1 只取真维度的值
+  const _realDims = DIMS.filter((d) => {
+    const dn = String(d || '').replace(/分类$/, '').trim();
+    return !/颜色/.test(dn) && !/厚度/.test(dn);
+  });
+  const _v1Dim = _realDims.length ? _realDims[_realDims.length - 1] : '';
+  const V1 = _v1Dim
+    ? [...new Set(SKUS.map((s2) => String(s2[_v1Dim] ?? "")))].filter((x) => String(x).trim())
+    : [];
   const normDim = (x) => String(x || "").replace(/分类$/, "").trim();
   // 类目自带「颜色分类」承载第一维时，规格类型只剩第二维（尺寸）
   const BUILTIN_COLOR = (raw.colorCatCount || 0) > 0 && /颜色/.test(String(DIMS[0] || ""));
@@ -3748,10 +3807,18 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
     // ★ 3 维时 DIMS[1] 是"厚度"（也是自带区），真正的规格类型是最后一个维度（尺寸）
     const _specDim = DIMS.filter((d, i) => i > 0).filter((d) => {
       const dn = normDim(d);
-      return !/颜色/.test(dn) && !/厚度/.test(dn);
+      if (/颜色/.test(dn) || /厚度/.test(dn)) return false;
+      // ★ B21：该维度在所有 SKU 里都没值 → 不是要建的规格类型
+      return SKUS.some((x) => String(x[d] ?? '').trim());
     });
-    const _wantSpec = _specDim.length ? _specDim[_specDim.length - 1] : DIMS[DIMS.length - 1];
-    add("spec_types", normDim(raw.type1) === normDim(_wantSpec) ? "pass" : "fail", "颜色分类(自带)/" + raw.type1 + (normDim(raw.type1) === normDim(_wantSpec) ? "" : " 期望:" + _wantSpec));
+    // ★ B21：若本条包一个自建规格类型都没建（build=[]）→ 只校验「页面没多余类型」，不能 fallback 到 DIMS[last]（那是自带区）
+    if (!_specDim.length) {
+      const _extra = [normDim(raw.type1), normDim(raw.type2)].filter(Boolean);
+      add("spec_types", _extra.length === 0 ? "pass" : "fail", "(仅自带区)" + (raw.type1 || "null") + "/" + (raw.type2 || "null") + (_extra.length ? " 多余:" + _extra.join("/") : ""));
+    } else {
+      const _wantSpec = _specDim[_specDim.length - 1];
+      add("spec_types", normDim(raw.type1) === normDim(_wantSpec) ? "pass" : "fail", "颜色分类(自带)/" + raw.type1 + (normDim(raw.type1) === normDim(_wantSpec) ? "" : " 期望:" + _wantSpec));
+    }
     add("spec_values_dim1", (raw.colorCatCount || 0) >= V0.length ? "pass" : "fail", "颜色分类 " + (raw.colorCatCount || 0) + "/" + V0.length);
     add("spec_values_dim2", (V1.length === 0 || (raw.dim1 || []).length >= V1.length) ? "pass" : "fail", JSON.stringify(raw.dim1 || []) + (V1.length === 0 ? "(单规格无第二维)" : ""));
   } else {
