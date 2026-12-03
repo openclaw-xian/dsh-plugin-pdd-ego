@@ -1,0 +1,132 @@
+// scrape_profile.mjs —— 类目侦察：给 space + 类目路径 → 输出 category-profile.json
+// 用法：ego-browser nodejs -e "globalThis.__PROFILE={spaceId,cat,keyword,withOptions,out}; await import('file:///D:/ego-pdd/scrape_profile.mjs')"
+import * as flow from 'file:///D:/dsh-plugins/dsh-plugin-pdd-ego/scripts/pdd_flow_ego.mjs';
+import { existsSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+
+const CFG = globalThis.__PROFILE || {};
+const SPACE = Number(CFG.spaceId || 15);
+const CAT = String(CFG.cat || '居家布艺 > 地毯 > 酒店地毯/商用地毯/户外地毯/办公地毯');
+const KEYWORD = String(CFG.keyword || '');
+const WITH_OPTIONS = CFG.withOptions !== false;
+const OUT_DIR = String(CFG.out || 'D:/ego-pdd/category-profiles');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// 临时主图（只用于走到表单）
+let img = null;
+for (const d of [
+  'D:/上架素材/拼多多发布/地毯-店1-链1/work/main',
+  'D:/上架素材/拼多多发布/地毯-店1-链2/work/main',
+]) {
+  if (!existsSync(d)) continue;
+  const f = readdirSync(d).filter((x) => /\.(jpg|jpeg|png)$/i.test(x)).sort()[0];
+  if (f) { img = d + '/' + f; break; }
+}
+if (!img) throw new Error('找不到临时主图（用于进表单）');
+
+const task = await claimTaskSpace(SPACE).catch(() => takeOverTaskSpace(SPACE));
+const tabs = await task.tabs();
+const active = tabs.find((t) => t.active) || tabs[0];
+let page = active.label ? task.page(active.label) : await task.adopt(active.page);  // B5: 允许切到新标签页
+await flow.dismissOverlays(page).catch(() => {});
+
+console.log('[侦察] 打开发布页');
+// ★ B5：如果当前标签页停在「已选好类目的发品表单」（可能是用户未保存的草稿），
+//   不要导航走它 → 新开一个标签页做侦察
+try {
+  const isDraft = await page
+    .evaluate(() => {
+      const u = String(location.href);
+      if (!u.includes('goods_add')) return false;
+      const t = document.body.innerText || '';
+      // 有已填标题/已传图/有属性区 → 视为草稿页
+      const hasTitle = [...document.querySelectorAll('input')].some((i) => /商品标题/.test(i.placeholder || '') && (i.value || '').length > 4);
+      const hasAttr = t.includes('商品属性');
+      return hasTitle || hasAttr;
+    })
+    .catch(() => false);
+  if (isDraft) {
+    console.log('[侦察] 当前标签页是发品草稿 → 新开标签页做侦察（不覆盖用户的草稿）');
+    const np = await task.newPage().catch(() => null);
+    if (np) {
+      page = np;
+    }
+  }
+} catch (e) {}
+
+await flow.openPublishPage(task, page).catch((e) => console.log('open err', String(e.message).slice(0, 100)));
+await sleep(1500);
+await flow.dismissOverlays(page).catch(() => {});
+
+// 若已在表单页（有类目），直接抓
+let onForm = await page.evaluate(() => location.href.includes('goods_add') && document.body.innerText.includes('商品属性'));
+if (!onForm) {
+  console.log('[侦察] 上传临时主图 / 填标题 / 选类目');
+  await flow.uploadMainImages(page, [img], { fireAndGo: true }).catch((e) => console.log('main err', String(e.message).slice(0, 80)));
+  await flow.fillTitle(page, '类目侦察临时标题请勿发布').catch(() => {});
+  await flow.openManualCategoryPicker(page).catch(() => {});
+  await sleep(1000);
+  const sc = await flow.searchCategory(page, CAT, { keyword: KEYWORD, confirm: true }).catch((e) => ({ err: String(e.message).slice(0, 100) }));
+  console.log('[侦察] 类目 =', JSON.stringify(sc).slice(0, 200));
+  const nx = await flow.goNextToForm(page).catch((e) => ({ err: String(e.message).slice(0, 100) }));
+  console.log('[侦察] 进表单 =', JSON.stringify(nx).slice(0, 160));
+  await sleep(2500);
+  await flow.dismissOverlays(page).catch(() => {});
+}
+
+console.log('[侦察] 抓取类目资料（withOptions=' + WITH_OPTIONS + '）...');
+const prof = await flow.dumpCategoryProfile(page, { withOptions: WITH_OPTIONS, optionLimit: 40 });
+
+// ★ B6：dump 出来的类目必须和传入的一致（防止连续侦察时张冠李戴）
+{
+  const want = String(CAT || '').replace(/\s*>/g, ' > ').trim();
+  const got = String(prof.category || '').replace(/\s*>/g, ' > ').trim();
+  if (want && got && want !== got) {
+    const err = 'category_mismatch_on_recon: want=' + want + ' got=' + got;
+    console.log('[侦察] ❌ ' + err);
+    prof.reconError = err;
+  } else if (want && got) {
+    console.log('[侦察] 类目一致性 OK:', got);
+  }
+}
+
+// 5) 自带规格区探测（只读：dimNames/dimValues 传空 → 只探测不填值）
+try {
+  // ★ 先滚到「商品规格」标题：不滚的话 block 会往上找到整个表单容器，扫到 SKU 表的「全屏编辑/已启用」等噪声
+  await page
+    .evaluate(() => {
+      const vis = (e) => !!(e && e.offsetParent);
+      const t = [...document.querySelectorAll('*')]
+        .filter((e) => vis(e) && !e.children.length && (e.textContent || '').replace(/\s+/g, ' ').trim() === '商品规格')
+        .sort((a, b) => b.getBoundingClientRect().y - a.getBoundingClientRect().y)[0];
+      if (t) t.scrollIntoView({ block: 'center' });
+    })
+    .catch(() => {});
+  await new Promise((r) => setTimeout(r, 800));
+  const bz = await flow.fillCatalogBuiltinZones(page, [], [], {}, {}, {}).catch(() => null);
+  if (!prof.builtinZones || !prof.builtinZones.length) {
+    prof.builtinZones = ((bz && bz.probe) || []).map((z) => ({ label: z.label, shape: z.shape, ph: z.ph || [] }));
+  }
+  console.log('[侦察] 自带规格区 =', (prof.builtinZones || []).length, JSON.stringify((prof.builtinZones || []).map((z) => z.label)));
+} catch (e) {
+  prof.builtinZones = [];
+}
+
+mkdirSync(OUT_DIR, { recursive: true });
+const fname = 'cat-' + (prof.catId || 'unknown') + '.json';
+const fpath = OUT_DIR + '/' + fname;
+writeFileSync(fpath, JSON.stringify(prof, null, 2), 'utf8');
+
+console.log('[侦察] 结果 = ' + fpath);
+console.log('[侦察] 摘要 =', JSON.stringify({
+  catId: prof.catId,
+  category: prof.category,
+  attrCount: prof.attrs.length,
+  withOptions: prof.attrs.filter((a) => a.options && a.options.length).length,
+  specTypes: prof.specTypes.length,
+  hasSpecBlock: prof.hasSpecBlock,
+}));
+console.log('[侦察] 属性列表 =');
+for (const a of prof.attrs) {
+  console.log('   - ' + a.label + ' [' + a.control + '] ph=' + a.placeholder + (a.options ? ' opts=' + a.options.length : ''));
+}
