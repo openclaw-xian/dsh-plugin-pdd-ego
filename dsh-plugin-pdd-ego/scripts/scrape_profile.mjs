@@ -2,6 +2,7 @@
 // 用法：ego-browser nodejs -e "globalThis.__PROFILE={spaceId,cat,keyword,withOptions,out}; await import('file:///D:/ego-pdd/scrape_profile.mjs')"
 import * as flow from 'file:///D:/dsh-plugins/dsh-plugin-pdd-ego/scripts/pdd_flow_ego.mjs';
 import { existsSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 const CFG = globalThis.__PROFILE || {};
 // ★ B14：space 0 是合法 id，不能被 `|| 15` 吞掉（旧写法会把 space 0 静默替换成 15）
@@ -54,6 +55,15 @@ try {
     }
   }
 } catch (e) {}
+
+// ★ B11：页面挂死（evaluate 超时）时 task.newPage() 重开，不直接卡死
+try {
+  await page.evaluate(() => 1);
+} catch (e) {
+  console.log('[侦察] 当前页面无响应（' + String(e.message || e).slice(0, 60) + '）→ 新开标签页');
+  const np = await task.newPage().catch(() => null);
+  if (np) page = np;
+}
 
 await flow.openPublishPage(task, page).catch((e) => console.log('open err', String(e.message).slice(0, 100)));
 await sleep(1500);
@@ -128,7 +138,8 @@ try {
 }
 
 mkdirSync(OUT_DIR, { recursive: true });
-const fname = 'cat-' + (prof.catId || 'unknown') + '.json';
+// ★ B10：只用类目路径 hash（catId 实测是每次新建的草稿 id，不稳定，不进文件名）
+const fname = 'cat-' + createHash('md5').update(String(CAT || '')).digest('hex').slice(0, 8) + '.json';
 const fpath = OUT_DIR + '/' + fname;
 writeFileSync(fpath, JSON.stringify(prof, null, 2), 'utf8');
 

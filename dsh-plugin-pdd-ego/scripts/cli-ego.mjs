@@ -11,7 +11,7 @@ import * as flow from "./pdd_flow_ego.mjs";
 // 所以支持把配置内联进 -e 脚本：globalThis.__PDD_CFG = {cmd, space, target}
 const INLINE = (typeof globalThis !== "undefined" && globalThis.__PDD_CFG) || {};
 const CMD = String(INLINE.cmd || process.env.PDD_CMD || "spaces").trim();
-const SPACE = Number(INLINE.space || process.env.PDD_SPACE || 0);
+const SPACE = Number((INLINE.space != null && String(INLINE.space).trim() !== '') ? INLINE.space : (process.env.PDD_SPACE != null && String(process.env.PDD_SPACE).trim() !== '' ? process.env.PDD_SPACE : 0));
 const TARGET = String(INLINE.target || process.env.PDD_TARGET || "").trim();
 const OUT = { cmd: CMD, space: SPACE || null, target: TARGET || null, ok: false };
 
@@ -36,13 +36,13 @@ try {
     OUT.profile = profileName;
     OUT.ok = true;
   } else if (CMD === "space-clean") {
-    if (!SPACE) throw new Error("PDD_SPACE required");
+    if (SPACE == null || Number.isNaN(SPACE)) throw new Error("PDD_SPACE required");
     const t = await taskSpace(SPACE);
     await t.finish({ keep: [] });
     OUT.cleaned = true;
     OUT.ok = true;
   } else if (CMD === "freight") {
-    if (!SPACE) throw new Error("PDD_SPACE required");
+    if (SPACE == null || Number.isNaN(SPACE)) throw new Error("PDD_SPACE required");
     const { page } = await flow.connectShop(SPACE);
     OUT.url = (await page.url()).slice(0, 120);
     OUT.current = await flow.readFreightTemplate(page);
@@ -54,7 +54,7 @@ try {
     }
     OUT.ok = !!((OUT.current && OUT.current.ok) || (OUT.templates && OUT.templates.ok));
   } else if (CMD === "current") {
-    if (!SPACE) throw new Error("PDD_SPACE required");
+    if (SPACE == null || Number.isNaN(SPACE)) throw new Error("PDD_SPACE required");
     const { page } = await flow.connectShop(SPACE);
     OUT.url = (await page.url()).slice(0, 140);
     OUT.current = await flow.readFreightTemplate(page);
@@ -63,7 +63,7 @@ try {
     await import("./run_listing_ego.mjs");
     OUT.ok = true;
   } else if (CMD === "probe") {
-    if (!SPACE) throw new Error("PDD_SPACE required");
+    if (SPACE == null || Number.isNaN(SPACE)) throw new Error("PDD_SPACE required");
     const { page } = await flow.connectShop(SPACE);
     OUT.url = (await page.url()).slice(0, 140);
     OUT.state = await page.evaluate(() => {

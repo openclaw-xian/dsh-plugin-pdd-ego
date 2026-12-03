@@ -3244,7 +3244,8 @@ export async function countPreviewCells(page, P) {
   const skuByKey = {};
   // ★ 单维时行键只取第一维；且不做 Sticky 映射（两维映射在单维表会返回 null → 整行被丢 → total=0）
   for (const s2 of SKUS) {
-    const k = DIMS.length > 1 ? `${s2[DIMS[0]]}|${s2[DIMS[1]]}` : String(s2[DIMS[0]] ?? "");
+    // ★ N 维（3 维时必须是 颜色|厚度|尺寸，写死两维会让一半 SKU 匹配不上 → ⑧ total 偏少）
+    const k = DIMS.map((d) => String(s2[d] ?? "")).join("|");
     skuByKey[k] = s2;
   }
   const map = SKUS.length && DIMS.length > 1 ? makeStickyMapRow(DIMS, skuByKey) : null;

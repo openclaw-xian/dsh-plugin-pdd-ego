@@ -17,6 +17,11 @@ if not PROFILE or not OUT:
     sys.exit('用法: make_pack.py <profile.json> <outDir> [shop] [spu]')
 
 prof = json.load(io.open(PROFILE, encoding='utf-8'))
+
+# ★ B6-复：侦察时若记录了类目不一致 → 出包前明确警告（不静默忽略）
+if isinstance(prof, dict) and prof.get('reconError'):
+    print('[make_pack] ⚠️ 类目不一致：' + str(prof.get('reconError'))[:160])
+    print('[make_pack] ⚠️ 请先核对该包的类目，否则上架会错类目')
 os.makedirs(OUT, exist_ok=True)
 
 # ── 样式 ──
@@ -78,6 +83,7 @@ rows = [
     ('④ 商品规格（维度）', '在「商品规格」下面 R3 的格子选（颜色/尺寸/款式…）；选好后再填 R5 起的维度值'),
     ('⑤ 类目自带规格区', '如「颜色分类」「厚度」：素材包不用管，上架时脚本会自动探测并填进去'),
     ('⑥ 填完', 'pdd_ego_xlsx_to_product({assets:"<本目录>"}) → pdd_ego_run_listing'),
+    ('数值型属性只填数字', '如厚度填 2 不要填 2mm；read_excel 会自动剥单位，但填纯数字更稳'),
     ('', ''),
     ('类目', prof.get('category') or ''),
     ('catId', str(prof.get('catId') or '')),
