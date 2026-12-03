@@ -94,7 +94,7 @@ def _check_img_size(src_dir, fs):
         if sz > IMG_SAFE:
             warn.append((f, sz))
     if warn:
-        print("⚠️ 有 %d 张图接近 3MB 上限（>%.0fKB），建议先压图：" % (len(warn), IMG_SAFE / 1024.0))
+        print("[WARN] 有 %d 张图接近 3MB 上限（>%.0fKB），建议先压图：" % (len(warn), IMG_SAFE / 1024.0))
         for f, sz in warn[:8]:
             print("   · %s  %.2fMB" % (f, sz / 1024.0 / 1024.0))
         if len(warn) > 8:
@@ -105,7 +105,7 @@ def copy_ascii(src_dir, dst_dir, prefix):
     os.makedirs(dst_dir, exist_ok=True)
     if not src_dir or not os.path.isdir(src_dir):
         # 目录命名认不出来时，给一条能看懂的告警，而不是抛 FileNotFoundError 的裸栈
-        print("⚠️ 素材目录不存在，已跳过：%s" % src_dir)
+        print("[WARN] 素材目录不存在，已跳过：%s" % src_dir)
         return [], []
     fs = sorted(f for f in os.listdir(src_dir) if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")))
     _check_img_size(src_dir, fs)
@@ -184,7 +184,7 @@ def main():
             return None
         p = v if os.path.isabs(v) else os.path.join(root, v)
         if not os.path.isdir(p):
-            print("⚠️ dirs 指定的目录不存在，回落到关键字自适应：%s" % v)
+            print("[WARN] dirs 指定的目录不存在，回落到关键字自适应：%s" % v)
             return None
         return p
 

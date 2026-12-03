@@ -20,8 +20,8 @@ prof = json.load(io.open(PROFILE, encoding='utf-8'))
 
 # ★ B6-复：侦察时若记录了类目不一致 → 出包前明确警告（不静默忽略）
 if isinstance(prof, dict) and prof.get('reconError'):
-    print('[make_pack] ⚠️ 类目不一致：' + str(prof.get('reconError'))[:160])
-    print('[make_pack] ⚠️ 请先核对该包的类目，否则上架会错类目')
+    print('[make_pack] [WARN] 类目不一致：' + str(prof.get('reconError'))[:160])
+    print('[make_pack] [WARN] 请先核对该包的类目，否则上架会错类目')
 os.makedirs(OUT, exist_ok=True)
 
 # ── 样式 ──

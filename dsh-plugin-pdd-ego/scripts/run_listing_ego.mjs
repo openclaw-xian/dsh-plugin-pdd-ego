@@ -252,8 +252,21 @@ try {
   await shot("② 表单");
     if (!nx.ok) throw new Error("not_on_form");
     const catNow = nx.category || nx.categoryRaw || "";
-    if (!pathSuffixMatch(catNow, P.category)) throw new Error("category_mismatch_on_form:" + catNow);
-    console.log("[上架]", stamp(), "② 表单类目回读 ok =", String(nx.category || "").slice(0, 40));
+    if (!pathSuffixMatch(catNow, P.category)) {
+      // ★ B15：类目可能被平台「推荐使用以下分类（更符合平台规则）」面板改掉
+      //   这里不直接报错，先**重选一次**（平台偶发，重选多数情况能纠正）
+      console.log("[上架]", stamp(), "② 类目不一致（可能被推荐面板改掉）=", String(catNow).slice(0, 60), "→ 重选一次");
+      const sc2 = await searchCategory(page, P.category, { confirm: true }).catch((e) => ({ ok: false, err: String(e.message).slice(0, 80) }));
+      const nx2 = await goNextToForm(page).catch((e) => ({ ok: false, err: String(e.message).slice(0, 80) }));
+      const cat2 = String((nx2 && (nx2.category || nx2.categoryRaw)) || "");
+      console.log("[上架]", stamp(), "② 重选结果 =", JSON.stringify({ sc: !!sc2.ok, onForm: !!nx2.ok, category: cat2.slice(0, 50) }).slice(0, 200));
+      if (!pathSuffixMatch(cat2, P.category)) {
+        throw new Error("category_mismatch_on_form_after_retry:" + cat2);
+      }
+      console.log("[上架]", stamp(), "② 重选后类目回读 ok =", cat2.slice(0, 40));
+    } else {
+      console.log("[上架]", stamp(), "② 表单类目回读 ok =", String(nx.category || "").slice(0, 40));
+    }
   }
   const gid = (page.url && (await page.url()).match(/goods_id=(\d+)/) || [])[1];
   await dismissOverlays(page);
@@ -396,7 +409,8 @@ const dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, { tim
       if (vals.length) {
         DIM_HAVE.push(k);
         DIM_HAVE_VALS.push(vals);
-        console.log("[上架]", stamp(), "⑤d 自带区字段「" + k + "」= ", JSON.stringify(vals).slice(0, 120));
+        // ★ B17：这些是「规格/属性字段」，不一定是自带区（只有命中的才是）
+        console.log("[上架]", stamp(), "⑤d 规格字段「" + k + "」= ", JSON.stringify(vals).slice(0, 120));
       }
     }
   }
@@ -461,7 +475,9 @@ for (let i = 0; i < DIM_PAGE.length; i++) {
 }
 const SPEC_DIMS = SPEC_IDX.map((i) => DIM_PAGE[i]);
 const SPEC_VALS = SPEC_IDX.map((i) => VN[i] || []);   // ★ 支持 N 维
-const SPEC_EXPECT = (V0 || []).length * (V1 || []).length;
+// ★ B16：期望行数 = **所有维度**取值数的乘积（3 维时不能只算 V0×V1）
+//   例：颜色分类 2 × 厚度 2 × 尺寸 2 = 8（旧写法只算 2×2=4 → 日志误导）
+const SPEC_EXPECT = VN.reduce((acc, arr, i) => acc * Math.max(1, (arr || []).length), 1);
 console.log("[上架]", stamp(), "⑥ 规格维度 =", JSON.stringify({ page: DIM_PAGE, build: SPEC_DIMS, expectRows: SPEC_EXPECT }));
 // ★ 素材包规格区没值（无维度）或全部由自带区承载 → 无需新增规格类型，直接跳过 ⑥
 let spec = { ok: true, skipped: true };
