@@ -226,9 +226,15 @@ def main():
     if cfg.get("rows"):
         if not v0:
             raise SystemExit("rows 模式至少需要 v0（维度取值数组，用于生成 dims 字段）")
+        # ★ 保留 rows 里的额外字段（如类目自带区的 颜色分类/厚度）：
+        #   它们不是 dimensions（不参与矩阵），但上架时 ⑤d 要用它们填自带区块
+        _RESERVED = {'i0', 'i1', 'stock', 'group_price', 'single_price',
+                     'code', 'preview', 'tier', 'color'}
         rows = []
         for r in cfg["rows"]:
+            _extra = {k: v for k, v in r.items() if k not in _RESERVED and v not in (None, '')}
             rows.append({
+                **_extra,
                 dims[0]: v0[r["i0"]],
             **({dims[1]: v1[r["i1"]]} if (v1 and len(dims) > 1) else {}),
                 "stock": r.get("stock", cfg.get("stock", 500)),

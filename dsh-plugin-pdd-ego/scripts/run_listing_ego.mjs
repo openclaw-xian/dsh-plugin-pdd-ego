@@ -379,6 +379,25 @@ const dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, { tim
     DIM_HAVE.push(DIMS[i]);
     DIM_HAVE_VALS.push(vals);
   }
+  // ★ 自带区字段（sku 里不属于 dimensions 的那些键，如 颜色分类/厚度）
+  //   ⑤d 需要它们才能填类目自带的规格区块；否则会报 unmatched 让用户决定
+  {
+    const _SKU0 = (SKUS[0] || {});
+    const _SKU_STD = new Set([
+      "preview", "stock", "group_price", "single_price", "code", "goods_code",
+      "img", "image", "sku_id",
+    ]);
+    for (const k of Object.keys(_SKU0)) {
+      if (DIM_HAVE.includes(k) || DIMS.includes(k) || _SKU_STD.has(k)) continue;
+      const vals = [...new Set(SKUS.map((x) => String(x[k] ?? "").trim()).filter(Boolean))];
+      if (vals.length) {
+        DIM_HAVE.push(k);
+        DIM_HAVE_VALS.push(vals);
+        console.log("[上架]", stamp(), "⑤d 自带区字段「" + k + "」= ", JSON.stringify(vals).slice(0, 120));
+      }
+    }
+  }
+
   const builtin = await fillCatalogBuiltinZones(page, DIM_HAVE, DIM_HAVE_VALS, P.attributes || {}, CFG.builtinDecisions || {}, {
     checkboxValue: CFG.builtinCheckboxValue || "auto",   // 默认填值（填了平台会自动勾上）
   }).catch((e) => ({ err: String(e.message).slice(0, 90) }));

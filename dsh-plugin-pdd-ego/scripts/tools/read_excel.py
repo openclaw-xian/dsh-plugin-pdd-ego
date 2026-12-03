@@ -31,7 +31,7 @@ except ModuleNotFoundError:
 DIM_CANDIDATES = [
     "颜色", "款式", "尺寸", "规格", "颜色分类", "规格类型",
     "商品规格", "自定义规格名", "图案", "花色", "系列",
-    # ★ B4：厚度也是常见规格维度（地毯类目自带区建列后要能被识别）
+    # ★ B4：厚/宽/长/克重也是常见规格维度
     "厚度", "宽度", "长度", "克重", "重量",
 ]
 SKU_METRIC_KEYS = {
@@ -215,6 +215,19 @@ def parse(path):
     if not hdr:
         hdr = _header_map(ws, 1)
 
+    # ★ 读 R4 的元数据 key（列索引 0-based → key 字符串）
+    #   用途：精确区分「真维度」(__skuSpecTypeN) / 「自带区」(key 是属性名) / 「SKU 字段」
+    meta_key = {}
+    try:
+        for _c in range(1, (ws.max_column or 0) + 1):
+            _v = ws.cell(row=4, column=_c).value
+            if _v and isinstance(_v, str):
+                _m = re.search(r'"key"\s*:\s*"([^"]+)"', _v)
+                if _m:
+                    meta_key[_c - 1] = _m.group(1)   # 0-based，与 _header_map 对齐
+    except Exception:
+        meta_key = {}
+
     # Dimension detection: prefer row 3, also accept known dims on row 2
     dim_names = []
     for name in DIM_CANDIDATES:
@@ -246,6 +259,30 @@ def parse(path):
         if name in hdr and isinstance(hdr[name], int):
             return hdr[name]
         return 10 ** 6
+
+    # ★ 用 R4 key 校正维度：
+    #   - 有 __skuSpecTypeN 的列 → 真维度（以它为准）
+    #   - 只有自带区 key（如 {"key":"厚度"}）的列 → 不算维度
+    if meta_key:
+        _spec_ci = sorted([ci for ci, k in meta_key.items() if str(k).startswith('__skuSpecType')])
+        if _spec_ci:
+            _names = []
+            for ci in _spec_ci:
+                # 表头名：R3 优先，其次 R2
+                nm = None
+                for k, v in sku_hdr.items():
+                    if v == ci:
+                        nm = k
+                        break
+                if not nm:
+                    for k, v in hdr.items():
+                        if v == ci:
+                            nm = k
+                            break
+                if nm:
+                    _names.append(nm)
+            if _names:
+                dim_names = _names
 
     dim_names = sorted(dim_names, key=_dim_column)
 
@@ -300,10 +337,26 @@ def parse(path):
     # 产品级属性列：数据行里重复出现、且不是 SKU 指标/维度/品牌/图片的那些列
     attr_cols = {}
     attr_values = {}
+    # 固定列的 key（来自 make_pack 的 KEY 表）
+    _FIXED_KEYS = {
+        '__productId', 'mainImages', 'title', 'brand', 'referencePrice', 'detailImages',
+        'skuPreviewImage', 'skuStock', 'skuGroupPrice', 'skuSinglePrice', 'skuCode', 'goodsCode',
+    }
+    # 「自带区」列：R4 有 key，但不是 spec / 不是固定列 / 不是 metric 关键词
+    _builtin_ci = set()
+    for ci, k in (meta_key or {}).items():
+        if str(k).startswith('__skuSpecType'):
+            continue
+        if str(k) in _FIXED_KEYS:
+            continue
+        _builtin_ci.add(ci)
+
     for name, ci in {**hdr, **sku_hdr}.items():
         if not name or name in ATTR_SKIP_COLUMNS or name in dim_names:
             continue
         if isinstance(ci, int):
+            if ci in _builtin_ci:
+                continue          # 自带区列：上架时由 ⑤d 处理，不当属性
             attr_cols[name] = ci
 
     rows = []
@@ -340,8 +393,32 @@ def parse(path):
             ci = sku_hdr.get(dn, hdr.get(dn))
             if ci is not None and ci < len(vals) and vals[ci] is not None:
                 dims[dn] = str(vals[ci]).strip()
-        if any(dims.values()):
+        # ★ 自带区列的值也放进 sku（如 颜色分类/厚度）：
+        #   它们不是 dimensions（不参与建规格表），但上架时 ⑤d 要拿它们填类目自带区块
+        # ★ 自带区列（R4 key 既不是 __skuSpecType 也不是固定列）的值放进 sku，
+        #   供上架时 ⑤d 填类目自带区块（如 颜色分类/厚度）
+        _FIXED = {"__productId", "mainImages", "title", "brand", "referencePrice",
+                  "detailImages", "skuPreviewImage", "skuStock", "skuGroupPrice",
+                  "skuSinglePrice", "skuCode", "goodsCode"}
+        _builtin_vals = {}
+        for _ci, _k in (meta_key or {}).items():
+            _ks = str(_k)
+            if _ks.startswith("__skuSpecType") or _ks in _FIXED:
+                continue
+            if not (isinstance(_ci, int) and 0 <= _ci < len(vals)) or vals[_ci] is None:
+                continue
+            _nm = None
+            for _k2, _v2 in {**sku_hdr, **hdr}.items():
+                if _v2 == _ci:
+                    _nm = _k2
+                    break
+            if _nm and str(vals[_ci]).strip():
+                _builtin_vals[_nm] = str(vals[_ci]).strip()
+
+
+        if any(dims.values()) or _builtin_vals:
             row["sku"] = {
+                **_builtin_vals,
                 **dims,
                 "preview": vals[c_prev] if c_prev is not None and c_prev < len(vals) else None,
                 "stock": vals[c_stock] if c_stock is not None and c_stock < len(vals) else None,

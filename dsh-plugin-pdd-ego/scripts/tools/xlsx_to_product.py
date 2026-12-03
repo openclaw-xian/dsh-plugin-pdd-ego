@@ -74,7 +74,21 @@ def read_excel_attrs(xlsx_path):
             break
     if header_row is None:
         return {}
-    meta_row, data_row = header_row + 1, header_row + 2
+    # ★ 行结构：R2=商品级表头 / R3=SKU级表头 / R4=元数据(隐藏) / R5=数据
+    #   旧代码按 header_row+1/+2 取，实际把 R3(SKU表头) 当元数据、R4(JSON) 当数据 → 属性被填成 {"key":"title"...
+    #   现在：元数据行 = 找第一个以 { 开头的内容行；数据行 = 元数据行 + 1
+    meta_row = header_row + 2          # R4
+    data_row = header_row + 3          # R5
+    # 兜底：若 R4 不像元数据（不以 { 开头），再按原逻辑回退
+    _m4 = ws.cell(row=meta_row, column=1).value
+    _has_meta = False
+    for _c in range(1, ws.max_column + 1):
+        _v = ws.cell(row=meta_row, column=_c).value
+        if isinstance(_v, str) and _v.strip().startswith('{'):
+            _has_meta = True
+            break
+    if not _has_meta:
+        meta_row, data_row = header_row + 1, header_row + 2
     SKIP_WORDS = ['预览图', '库存', '拼单价', '单买价', '规格编码', '商品规格', '轮播图',
                   '商品详情', '参考价', '商品标识', '编码']
     SPECIAL = {'composition': '成分含量', 'origin': '产地', 'shape': '形状'}
@@ -83,7 +97,7 @@ def read_excel_attrs(xlsx_path):
         raw_h = str(ws.cell(row=header_row, column=c).value or '').strip()
         if not raw_h:
             continue
-        h = raw_h.replace('★', '').strip()
+        h = raw_h.replace('★', '').replace('*', '').strip()   # B8 的必填标记 * 要去掉
         if any(w in h for w in SKIP_WORDS):
             continue
         meta = {}
@@ -104,7 +118,11 @@ def read_excel_attrs(xlsx_path):
         v = ws.cell(row=data_row, column=c).value
         if v is None or not str(v).strip():
             continue                      # 空值不写（交给必填探测暴露）
-        parts = [p.strip() for p in re.split(r'[,，、/;；]', str(v).strip()) if p.strip()]
+        # ★ 保护「600g/㎡」这类单位，避免被当多值分隔符拆开
+        _raw = str(v).strip()
+        for _u in ('kg/㎡', 'KG/㎡', 'g/㎡', 'G/㎡', 'mg/㎡', 'ml/㎡', 'mL/㎡'):
+            _raw = _raw.replace(_u, _u.replace('/', '@@SLASH@@'))
+        parts = [p.strip().replace('@@SLASH@@', '/') for p in re.split(r'[,，、/;；]', _raw) if p.strip()]
         if parts:
             attrs[name] = parts
     return attrs
@@ -159,7 +177,14 @@ def main():
     for s in skus:
         pv = str(s.get('preview') or '')
         pv_path = os.path.join(sku_dir, pv) if pv and not os.path.isabs(pv) else pv
+        # ★ 自带区字段（如 颜色分类/厚度）也带上：上架 ⑤d 要用
+        _RESERVED = {'preview', 'stock', 'group_price', 'single_price', 'code', 'goods_code'}
+        _extra = {
+            k: v for k, v in s.items()
+            if k not in _RESERVED and k not in dims and v not in (None, '')
+        }
         rows.append({
+            **_extra,
             'i0': v0.index(str(s.get(dims[0], ''))),
             'i1': (v1.index(str(s.get(dims[1] if len(dims) > 1 else '', ''))) if len(dims) > 1 else 0),
             'stock': s.get('stock') or 9999,
