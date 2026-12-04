@@ -5171,8 +5171,9 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         if (i < 0) continue;
         // 只取到下一个「标题式小节」为止（避免把整页都带进来）
         const tail = t.slice(i, i + 400);
-        const cutAt = tail.search(/(AI\u7d20\u6750\u5de5\u5177|\u9884\u89c8|\u66f4\u6362|\u4e0a\u4f20\u56fe\u7247\u540e|\u5546\u54c1辅\u52a9\u56fe|\u6807题\u63a8\u8350|\u641c索\u70ed\u8bcd|\u5546\u54c1\u5c5e\u6027|白底图|商品讲解视频|商详视频)/);
-        const raw = (cutAt > 20 ? tail.slice(0, cutAt) : tail.slice(0, 160)).replace(/\s+/g, ' ').trim();
+        const _afterSelf = tail.slice(kw.length);
+        const cutAt = _afterSelf.search(/(AI\u7d20\u6750\u5de5\u5177|\u9884\u89c8|\u66f4\u6362|\u4e0a\u4f20\u56fe\u7247\u540e|\u5546\u54c1辅\u52a9\u56fe|\u6807题\u63a8\u8350|\u641c索\u70ed\u8bcd|\u5546\u54c1\u5c5e\u6027|白底图|商品讲解视频|商详视频|商品详情)/);
+        const raw = (cutAt > 20 ? tail.slice(0, kw.length + cutAt) : tail.slice(0, 160)).replace(/\s+/g, ' ').trim();
         const parsed = _parseImgReq(raw);
         imageReqs[kw] = Object.keys(parsed).length ? { ...parsed, raw } : { raw };
       }
