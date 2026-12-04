@@ -13,6 +13,10 @@ const CAT = String(CFG.cat || '居家布艺 > 地毯 > 酒店地毯/商用地毯
   const _segs = CAT.split('>').map((x) => x.trim()).filter(Boolean);
   if (_segs.length < 2) {
     console.log('[侦察] ❌ cat_too_short: 需要完整路径（如 "居家饰品 > 贴饰 > 背景墙贴"），当前只有 ' + _segs.length + ' 段: ' + CAT);
+    // ★ 4.1（跨类目报告 2026-12-04）：失败路径也要关掉临时标签页
+
+    try { if (globalThis.__MADE_NEW_PAGE && page) await page.close(); } catch (e) {}
+
     process.exit(2);
   }
 }
@@ -92,6 +96,10 @@ if (!onForm) {
 //   否则会对当前页面（上一个类目的表单）dump，写出脏 profile（ok:true 但类目是错的）
 if (!sc || sc.ok !== true) {
   console.log('[侦察] ❌ 选类目失败，中止（不写 profile）:', JSON.stringify(sc).slice(0, 200));
+  // ★ 4.1（跨类目报告 2026-12-04）：失败路径也要关掉临时标签页
+
+  try { if (globalThis.__MADE_NEW_PAGE && page) await page.close(); } catch (e) {}
+
   process.exit(3);
 }
   console.log('[侦察] 类目 =', JSON.stringify(sc).slice(0, 200));

@@ -434,7 +434,9 @@ export function apply(ctx, config) {
         try {
           if (profilePath && existsSync(profilePath)) {
             const _p = JSON.parse(readFileSync(profilePath, 'utf8'))
-            if (_p && _p.ok === false) {
+            // ★ 4.4（跨类目报告 2026-12-04）：不只 `ok===false`，**只要不是 true 就算失败**
+            //   （失败时写的 profile 可能没有 ok 字段 → 之前会被当成成功，导致 ok:true + profileNotOk 不一致）
+            if (_p && _p.ok !== true) {
               _profOk = false
               _profReason = _p.reason || _p.reconError || 'profile_not_ok'
             }

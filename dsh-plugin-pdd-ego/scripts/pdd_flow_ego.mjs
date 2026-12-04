@@ -439,6 +439,35 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
     if (dom) return { ok: true, how: 'dom_click' };
     return clickText(page, '下一步', { exact: false, timeoutMs });
   };
+  // ★ 4.2（跨类目报告 2026-12-04）：食品等特殊类目需「承诺函 + 资质」，
+  //   「下一步」是 disabled 的，盲目重试只会拿到空 profile → 直接识别并返回 needs_qualification
+  {
+    const _qual = await page
+      .evaluate(() => {
+        const n = (e) => (e && (e.innerText || e.textContent) ? String(e.innerText || e.textContent).replace(/\s+/g, ' ').trim() : '');
+        const vis = (e) => !!(e && e.offsetParent);
+        const body = n(document.body);
+        const nextBtn = [...document.querySelectorAll('button')].filter((b) => vis(b) && /^\u4e0b\u4e00\u6b65/.test(n(b))).pop();
+        const disabled = !!(nextBtn && (nextBtn.disabled || /disabled/i.test(String(nextBtn.className || ''))));
+        const needsQual = /(\u8d44\u8d28|\u8bb8\u53ef\u8bc1|\u627f\u8bfa\u51fd|\u5907\u6848\u51ed\u8bc1|\u5c0f\u4f5c\u574a)/.test(body);
+        if (!needsQual && !(disabled && needsQual)) return null;
+        if (!needsQual) return null;
+        const m = body.match(/(\u98df\u54c1\u751f\u4ea7\u8bb8\u53ef\u8bc1|\u98df\u54c1\u7ecf\u8425\u8bb8\u53ef\u8bc1|\u4ec5\u9500\u552e\u9884\u5305\u88c5\u98df\u54c1\u5907\u6848\u51ed\u8bc1|\u5c0f\u4f5c\u574a\u8bb8\u53ef\u8bc1|\u98df\u54c1\u7ecf\u8425\u627f\u8bfa\u51fd)/g);
+        return { disabled, quals: m ? [...new Set(m)] : [], needAgree: /\u6211\u5df2\u9605\u8bfb\u5e76\u540c\u610f/.test(body) };
+      })
+      .catch(() => null);
+    if (_qual) {
+      return {
+        ok: false,
+        reason: 'needs_qualification',
+        qualification: _qual.quals,
+        nextDisabled: _qual.disabled,
+        needAgree: _qual.needAgree,
+        note: '该类目需先上传资质并勾选承诺函（合规承诺不应自动勾选，交人工处理）',
+      };
+    }
+  }
+
   let clicked = await _clickNext();
   const deadline = Date.now() + 45000;
   let _retry = 0;
@@ -2212,12 +2241,16 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
         if (block && block.querySelectorAll("input").length >= 1) break;
       }
       if (!block) return { ok: false, zones: [] };
-      const SKIP = /商品规格|请依据|请选择|请输入|添加|定制规格|删除|排序|上移|下移|左移|右移|置顶|上传|展开|收起|自定义|全部|批量|搜索|规格类型|本地上传|图片空间/;
+      // ★ 4.3（跨类目报告 2026-12-04）：服装类的「尺码模板下拉（通用/中国码/欧码…）」
+      //   也是短标签，但它们是**模板下拉项/分组 tab**，不是自带区 → 要排除
+      const SKIP = /商品规格|请依据|请选择|请输入|添加|定制规格|删除|排序|上移|下移|左移|右移|置顶|上传|展开|收起|自定义|全部|批量|搜索|规格类型|本地上传|图片空间|模板|^通用$|^中国码$|^欧码$|^英码$|^德码$|^美码$|^均码$|^日本码$|^韩国码$/;
       const zones = [];
       const seen = new Set();
       const ignored = [];
       const labels = [...block.querySelectorAll("*")].filter((e) => {
         if (!vis(e) || e.children.length) return false;
+        // ★ 排除下拉浮层 / 分组 tab 里的节点
+        if (e.closest('[role="listbox"], [role="option"], [role="tab"], [class*="dropdown"], [class*="Dropdown"], [class*="listbox"], [class*="tabs"], [class*="Tabs"]')) return false;
         const t = n(e.textContent);
         if (!t || t.length > 6) return false;          // 标签都很短；长文本多为提示
         if (SKIP.test(t)) return false;
@@ -5409,9 +5442,14 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         .catch(() => null);
       if (!clicked) {
         // ★ B1：没有「添加规格类型」按钮时——如果页面已有规格类型，直接把已有值当结果
-        if (existingTypes.length) return existingTypes;
+        // ★ 4.7（跨类目报告 2026-12-04）：区分「没有添加按钮」和「也没有已有类型」
+        if (existingTypes.length) {
+          out.specTypesSource = 'existing_no_button';
+          console.log('[侦察] 规格类型枚举：找不到「添加规格类型」按钮，但页面**已有** ' + existingTypes.length + ' 个类型 ' + JSON.stringify(existingTypes) + ' → 用已有值');
+          return existingTypes;
+        }
         out.specTypesSource = 'button_not_found';
-        console.log('[侦察] 规格类型枚举：找不到「添加规格类型」按钮（页面也无已有类型）→ 返回空');
+        console.log('[侦察] 规格类型枚举：**既没**「添加规格类型」按钮、页面**也没**已有类型 → 返回空（该类目不支持自建规格类型）');
         return [];
       }
       // 4.3 等**类型输入框数量增加**（最多 6s）
