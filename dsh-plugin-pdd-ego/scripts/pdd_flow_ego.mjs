@@ -329,7 +329,42 @@ export async function searchCategory(page, categoryText, { keyword = "", timeout
 }
 
 /** 点「下一步」进表单并等表单骨架就绪 */
-export async function goNextToForm(page, { timeoutMs = 30000 } = {}) {
+export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
+  // ★★ B15：平台偶发「推荐使用以下分类」面板，它会**取代**「下一步」按钮 →
+  //   光重试点下一步没用，必须**先点面板里符合目标的那个分类卡**
+  {
+    const _reco = await page
+      .evaluate((wantCat) => {
+        const n = (e) => (e && (e.innerText || e.textContent) ? String(e.innerText || e.textContent).replace(/\s+/g, ' ').trim() : '');
+        const vis = (e) => !!(e && e.offsetParent);
+        const body = n(document.body);
+        if (!/(推荐使用以下分类|更符合平台规则)/.test(body)) return null;
+        const leaf = String(wantCat || '').split('>').pop().trim();
+        // 找面板里的分类卡（含目标叶子名的可点元素）
+        const cands = [...document.querySelectorAll('div,li,label,span')].filter((e) => {
+          if (!vis(e)) return false;
+          const t = n(e);
+          if (!t || t.length > 120) return false;
+          if (!leaf || !t.includes(leaf)) return false;
+          // 只要最小的那个（避免点到整个容器）
+          return ![...e.children].some((c) => n(c).includes(leaf));
+        });
+        const el = cands[0];
+        if (!el) return { found: false, leaf };
+        el.scrollIntoView({ block: 'center' });
+        const r = el.getBoundingClientRect();
+        return { found: true, leaf, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), text: n(el).slice(0, 60) };
+      }, String(cat))
+      .catch(() => null);
+    if (_reco && _reco.found) {
+      console.log('[上架] ② 检测到「推荐使用以下分类」面板 → 点选目标分类:', _reco.text);
+      await page.mouse.click(_reco.x, _reco.y, { label: 'reco-pick' }).catch(() => {});
+      await sleep(1500);
+    } else if (_reco) {
+      console.log('[上架] ② 检测到推荐面板但找不到目标分类「' + _reco.leaf + '」');
+    }
+  }
+
   // ★ B15：平台偶发「推荐使用以下分类 / 没有满意的推荐结果？手动选择商品分类」面板，
   //   直接点「下一步」会被它挡住 → 先等面板消失 / 再重试点几次
   const _waitReco = await waitUntil(
@@ -3486,7 +3521,19 @@ export async function uploadMissingPreviews(page, P, { colorToFile = {}, preview
   }
 
   const fin = await countPreviewCells(page, P);
-  return { ok: fin.missing.length === 0, touched, total: fin.total, withImg: fin.withImg, missing: fin.missing.length, failed: failed.slice(0, 8) };
+  // ★ B20-观感：原来 `failed` 记的是「**某一轮**上传没生效」，后面几轮很可能已经补上了
+  //   → 会出现 "withImg:50/50 但 failed:[2 条]" 的矛盾日志。
+  //   现在拆开：`retried` = 重试过的（不代表失败）；`failed` = **只有最终仍缺图**才非空
+  const _stillMissing = fin.missing.length > 0;
+  return {
+    ok: !_stillMissing,
+    touched,
+    total: fin.total,
+    withImg: fin.withImg,
+    missing: fin.missing.length,
+    retried: failed.slice(0, 8),                       // 重试记录（不一定失败）
+    failed: _stillMissing ? failed.slice(0, 8) : [],   // 真失败才有
+  };
 }
 
 // ─────────────────────────── 图区状态/清空（插件同实现）───────────────────────────

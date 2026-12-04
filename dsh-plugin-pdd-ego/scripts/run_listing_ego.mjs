@@ -242,7 +242,7 @@ try {
     console.log("[上架]", stamp(), "② 类目 =", JSON.stringify(sc));
     if (!sc.ok) throw new Error("category_failed");
     // 类目确认后**立刻点下一步**（不为等图而停顿；实测不等上传也能进表单，主图最终由 ④a/⑩ 校验）
-    const nx = await goNextToForm(page);
+    const nx = await goNextToForm(page, { cat: P.category });
     console.log("[上架]", stamp(), "② 进表单 =", JSON.stringify(nx).slice(0, 220));
     if (mu === null) {
       mu = await uploadPromise;
@@ -257,7 +257,7 @@ try {
       //   这里不直接报错，先**重选一次**（平台偶发，重选多数情况能纠正）
       console.log("[上架]", stamp(), "② 类目不一致（可能被推荐面板改掉）=", String(catNow).slice(0, 60), "→ 重选一次");
       const sc2 = await searchCategory(page, P.category, { confirm: true }).catch((e) => ({ ok: false, err: String(e.message).slice(0, 80) }));
-      const nx2 = await goNextToForm(page).catch((e) => ({ ok: false, err: String(e.message).slice(0, 80) }));
+      const nx2 = await goNextToForm(page, { cat: P.category }).catch((e) => ({ ok: false, err: String(e.message).slice(0, 80) }));
       const cat2 = String((nx2 && (nx2.category || nx2.categoryRaw)) || "");
       console.log("[上架]", stamp(), "② 重选结果 =", JSON.stringify({ sc: !!sc2.ok, onForm: !!nx2.ok, category: cat2.slice(0, 50) }).slice(0, 200));
       if (!pathSuffixMatch(cat2, P.category)) {
