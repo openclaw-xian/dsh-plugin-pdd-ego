@@ -502,6 +502,28 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
       _retry++;
       console.log('[上架] ② 尚未进表单 → 重试点「下一步」第', _retry, '次');
       clicked = (await _clickNext().catch(() => clicked)) || clicked;
+      // ★ 9.1（跨类目增补 2026-12-04）：连续点击无进展 + 页面有生鲜/食品/资质字样
+      //   → 判为前置条件拦截（水果生鲜就是这种：无承诺函弹窗、按钮也不 disabled，但就是进不去）
+      if (_retry >= 2) {
+        const _blocked = await page
+          .evaluate(() => {
+            const t = (document.body.innerText || '').replace(/\s+/g, ' ');
+            const hits = [];
+            for (const kw of ['生鲜', '食品', '资质', '许可证', '承诺函', '冷链', '检验检疫', '进口']) if (t.includes(kw)) hits.push(kw);
+            return hits;
+          })
+          .catch(() => []);
+        if (_blocked && _blocked.length) {
+          return {
+            ok: false,
+            reason: 'needs_qualification',
+            qualification: [],
+            blockedBy: _blocked,
+            nextDisabled: false,
+            note: '该类目可能需先满足前置条件（资质/生鲜类目限制），「下一步」无法推进；请人工确认',
+          };
+        }
+      }
     }
     await sleep(500);
   }
@@ -5495,7 +5517,7 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         // ★ 4.7（跨类目报告 2026-12-04）：区分「没有添加按钮」和「也没有已有类型」
         if (existingTypes.length) {
           out.specTypesSource = 'existing_no_button';
-          console.log('[侦察] 规格类型枚举：找不到「添加规格类型」按钮，但页面**已有** ' + existingTypes.length + ' 个类型 ' + JSON.stringify(existingTypes) + ' → 用已有值');
+          console.log('[侦察] 规格类型枚举：找不到「添加规格类型」按钮，但页面已有 ' + existingTypes.length + ' 个类型 ' + JSON.stringify(existingTypes) + ' → 用已有值');
           return existingTypes;
         }
         out.specTypesSource = 'button_not_found';
