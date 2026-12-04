@@ -318,22 +318,35 @@ export async function searchCategory(page, categoryText, { keyword = "", timeout
 
   let confirmed = null;
   if (confirm) {
-    const pos = await page.evaluate(() => {
-      const vis = (e) => !!(e && e.offsetParent);
-      const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
-      let btns = [...document.querySelectorAll("button")].filter((b) => vis(b) && /^\s*确认\s*$/.test(norm(b.innerText)));
-      if (!btns.length) btns = [...document.querySelectorAll("button")].filter((b) => vis(b) && norm(b.innerText).includes("确认发布该类商品"));
-      if (!btns.length) return null;
-      const el = btns[btns.length - 1];
-      el.scrollIntoView({ block: "center" });
-      const r = el.getBoundingClientRect();
-      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), text: norm(el.innerText) };
-    });
-    if (pos) {
-      await page.mouse.click(pos.x, pos.y, { label: "confirm category" });
-      confirmed = pos.text;
+    // ★ FIX(2026-12-04 回归)：确认按钮必须 DOM click —— 弹窗底部常在视口外（实测 vh=524、按钮 y≈527），
+    //   坐标点击会静默失败，弹窗不关、类目没提交，随后 goNextToForm 把弹窗「取消」掉 → 页面变成
+    //   「暂无推荐的分类」，流程卡死。点完还要校验弹窗是否真的关了，没关就重试。
+    for (let _try = 0; _try < 3 && !confirmed; _try++) {
+      const _r = await page
+        .evaluate(() => {
+          const vis = (e) => !!(e && e.offsetParent);
+          const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
+          let btns = [...document.querySelectorAll("button")].filter((b) => vis(b) && /^\s*确认\s*$/.test(norm(b.innerText)));
+          if (!btns.length) btns = [...document.querySelectorAll("button")].filter((b) => vis(b) && norm(b.innerText).includes("确认发布该类商品"));
+          if (!btns.length) return null;
+          const el = btns[btns.length - 1];
+          el.scrollIntoView({ block: "center" });
+          el.click();
+          return norm(el.innerText);
+        })
+        .catch(() => null);
+      if (!_r) break;
+      await sleep(1200);
+      const stillOpen = await page
+        .evaluate(() => {
+          const t = document.body.innerText || "";
+          return t.includes("选择商品分类") && t.includes("已选分类");
+        })
+        .catch(() => false);
+      if (!stillOpen) { confirmed = _r; break; }
+      console.log('[上架] ② 分类确认弹窗未关闭，DOM click 重试第', _try + 1, '次');
     }
-    await sleep(2000);
+    await sleep(1200);
   }
   return { ok: true, chosen: chosenNorm, leaf, seen, confirmed };
 }
@@ -5158,7 +5171,7 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         if (i < 0) continue;
         // 只取到下一个「标题式小节」为止（避免把整页都带进来）
         const tail = t.slice(i, i + 400);
-        const cutAt = tail.search(/(AI\u7d20\u6750\u5de5\u5177|\u9884\u89c8|\u66f4\u6362|\u4e0a\u4f20\u56fe\u7247\u540e|\u5546\u54c1辅\u52a9\u56fe|\u6807题\u63a8\u8350|\u641c索\u70ed\u8bcd|\u5546\u54c1\u5c5e\u6027)/);
+        const cutAt = tail.search(/(AI\u7d20\u6750\u5de5\u5177|\u9884\u89c8|\u66f4\u6362|\u4e0a\u4f20\u56fe\u7247\u540e|\u5546\u54c1辅\u52a9\u56fe|\u6807题\u63a8\u8350|\u641c索\u70ed\u8bcd|\u5546\u54c1\u5c5e\u6027|白底图|商品讲解视频|商详视频)/);
         const raw = (cutAt > 20 ? tail.slice(0, cutAt) : tail.slice(0, 160)).replace(/\s+/g, ' ').trim();
         const parsed = _parseImgReq(raw);
         imageReqs[kw] = Object.keys(parsed).length ? { ...parsed, raw } : { raw };

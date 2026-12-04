@@ -443,7 +443,8 @@ export function apply(ctx, config) {
         return {
           ok: (r && r.ok) !== false && _profOk,
           profilePath,
-          profileNotOk: _profOk ? undefined : _profReason,
+          // DSH 工具结果必须是「无损 JSON」：undefined 会让整个返回被判 invalid output → 用 null
+          profileNotOk: _profOk ? null : _profReason,
           log: text.slice(-2000),
           result: r,
         };
