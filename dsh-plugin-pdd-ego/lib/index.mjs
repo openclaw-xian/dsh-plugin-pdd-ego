@@ -279,6 +279,12 @@ export function apply(ctx, config) {
         freightTemplate: { type: 'string', description: '可选：运费模板名；"__ASK__" 表示先列模板再停下' },
         saveDraft: { type: 'boolean', description: '可选：是否保存草稿（默认 false）' },
         submitAfterPass: { type: 'boolean', description: '可选：本次是否授权提交（仍需插件配置 allowSubmit: true）' },
+        builtinDecisions: {
+          type: 'object',
+          description:
+            '可选：类目自带区无法自动匹配时的决策映射，如 {"颜色分类":"颜色","厚度":"ignore"}。' +
+            '不传时若遇到无法匹配的自带区，流程会停下并提示（builtin_needs_user_decision）。',
+        },
       },
       run: async (a) => {
         const args = a || {}
@@ -289,6 +295,10 @@ export function apply(ctx, config) {
         if (args.freightTemplate) extra.freightTemplate = String(args.freightTemplate)
         if (args.saveDraft !== undefined) extra.saveDraft = args.saveDraft === true
         if (args.submitAfterPass !== undefined) extra.submitAfterPass = args.submitAfterPass === true
+        if (args.builtinDecisions && typeof args.builtinDecisions === 'object') {
+          // ★ B22：直接传自带区决策，不再要求用户手造 run-config.json
+          extra.builtinDecisions = args.builtinDecisions
+        }
         const result = await runEgo({ cmd: 'run', extra })
         return {
           ok: result.ok,
