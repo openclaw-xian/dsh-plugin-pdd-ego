@@ -269,7 +269,7 @@ export function apply(ctx, config) {
     {
       key: 'pdd_ego_run_listing',
       description:
-        '跑上架编排（填空 + 34 项校验）。默认不存草稿、不提交；'
+        '跑上架编排（填空 + 37 项校验）。默认不存草稿、不提交；'
         + '提交需要两个开关同时为真：插件配置 allowSubmit: true 与本次参数 submitAfterPass: true。'
         + '上架前必须先问用户：店铺 / 素材包 / 运费模板 / 是否存草稿 / 是否允许提交。',
       props: {
@@ -455,8 +455,8 @@ export function apply(ctx, config) {
     {
       key: 'pdd_ego_build_pack',
       description:
-        '用类目侦察结果生成素材包骨架：5 个 sheet 的商品信息.xlsx（怎么填 / 类目要求 / 基本信息 / 属性 / SKU）'
-        + ' + 五个图片目录（商品轮播图 / 商品详情 / 白底图 / 规格图片 / 商品视频 ）。'
+        '用类目侦察结果生成素材包骨架：4 个 sheet 的商品信息.xlsx（填写说明 / 素材包设置 / 拼多多 / 选项_pdd）'
+        + ' + 五个图片目录（商品轮播图 / 商品详情 / 预览图 / 白底图 / 商品视频）。'
         + '交用户填标题·价格·属性·丢图后，走 xlsx_to_product + run_listing 上架。',
       props: {
         profile: { type: 'string', description: 'category-profile.json 的绝对路径' },
@@ -506,7 +506,7 @@ export function apply(ctx, config) {
     return {
       name: 'pdd-ego-listing',
       description:
-        '拼多多多店铺上架（ego 版）。读素材包 product.json，经 ego-browser 打开商家后台发品页，依次填主图/标题/类目/详情图/品牌/属性/规格/SKU/预览图/参考价/运费模板，最后跑 34 项 validateForm；只填空与校验，绝不提交。运行前提：ego 浏览器、带 openpyxl 的 Python 3、已登录的拼多多商家后台。',
+        '拼多多多店铺上架（ego 版）。读素材包 product.json，经 ego-browser 打开商家后台发品页，依次填主图/标题/类目/详情图/品牌/属性/规格/SKU/预览图/参考价/运费模板，最后跑 37 项 validateForm；只填空与校验，绝不提交。运行前提：ego 浏览器、带 openpyxl 的 Python 3、已登录的拼多多商家后台。',
       content: merged,
       source: 'bundled',
       resourceBase: { kind: 'directory', path: SKILL_DIR },
