@@ -939,10 +939,16 @@ export async function fillBrand(page, brand) {
     pos = (await waitUntil(() => findOption(brand), { timeoutMs: 6000, intervalMs: 250, label: "brand-typed" })).value;
   }
   if (pos) await page.mouse.click(pos.x, pos.y, { label: "choose brand" });
+  // ★ B24：平台选「无品牌」后落地为「无品牌/无注册商标」→ 回读判定要归一化
+  //   （与 validateForm 的 _brandNorm 一致；否则日志会报“重设失败”但 ⑩ 实际通过）
+  const _bn = (x) => String(x || "").split("/")[0].replace(/\s+/g, "").trim();
   const readbackWait = await waitUntil(
     () => page.evaluate((b) => {
+      const want = String(b || "").split("/")[0].replace(/\s+/g, "").trim();
       const i = [...document.querySelectorAll("input")].find((x) => /品牌名称/.test(x.placeholder || ""));
-      return i && i.value === b ? i.value : null;
+      if (!i) return null;
+      const got = String(i.value || "").split("/")[0].replace(/\s+/g, "").trim();
+      return got && got === want ? i.value : null;
     }, String(brand)),
     { timeoutMs: 6000, intervalMs: 250, label: "brand-readback" },
   );
@@ -951,7 +957,8 @@ export async function fillBrand(page, brand) {
       const i = [...document.querySelectorAll("input")].find((x) => /品牌名称/.test(x.placeholder || ""));
       return i ? i.value : null;
     });
-  return { ok: back === String(brand), value: back };
+  // ★ B24：ok 判定也归一化（无品牌 ≡ 无品牌/无注册商标）
+  return { ok: _bn(back) === _bn(brand), value: back };
 }
 
 /** 读某属性当前值（form-item → input / chip 文本） */
