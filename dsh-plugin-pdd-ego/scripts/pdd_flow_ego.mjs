@@ -5175,7 +5175,17 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         const cutAt = _afterSelf.search(/(AI\u7d20\u6750\u5de5\u5177|\u9884\u89c8|\u66f4\u6362|\u4e0a\u4f20\u56fe\u7247\u540e|\u5546\u54c1辅\u52a9\u56fe|\u6807题\u63a8\u8350|\u641c索\u70ed\u8bcd|\u5546\u54c1\u5c5e\u6027|白底图|商品讲解视频|商详视频|商品详情)/);
         const raw = (cutAt > 20 ? tail.slice(0, kw.length + cutAt) : tail.slice(0, 160)).replace(/\s+/g, ' ').trim();
         const parsed = _parseImgReq(raw);
+        
         imageReqs[kw] = Object.keys(parsed).length ? { ...parsed, raw } : { raw };
+        // ★ E（回归 2026-12-04，P2）：计数器不能靠 raw（raw 会被「预览」等词截断）→ 从**完整 tail** 里找「已上传 x/y 张」
+        if (kw === '商品详情' && !imageReqs[kw].maxCount) {
+          const cm = tail.match(/\u5df2\u4e0a\u4f20\s*(\d+)\s*\/\s*(\d+)\s*\u5f20/);
+          if (cm) imageReqs[kw].maxCount = Number(cm[2]);
+          else {
+            const cm2 = tail.match(/\u6700\u591a\s*(\d+)\s*\u5f20/);
+            if (cm2) imageReqs[kw].maxCount = Number(cm2[1]);
+          }
+        }
       }
       const m = t.match(/商品分类\s*([^\n]{0,60})修改分类/);
       return { url: location.href.slice(0, 200), category: m ? m[1].trim() : null, attrs: rows, notes, imageReqs, hasSpecBlock: !!specHead };
