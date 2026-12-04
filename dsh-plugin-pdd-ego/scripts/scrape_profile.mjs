@@ -8,6 +8,14 @@ const CFG = globalThis.__PROFILE || {};
 // ★ B14：space 0 是合法 id，不能被 `|| 15` 吞掉（旧写法会把 space 0 静默替换成 15）
 const SPACE = CFG.spaceId != null && String(CFG.spaceId).trim() !== '' ? Number(CFG.spaceId) : 15;
 const CAT = String(CFG.cat || '居家布艺 > 地毯 > 酒店地毯/商用地毯/户外地毯/办公地毯');
+// ★ C2（报告 2026-12-04）：只给叶子名（如 "墙贴"）无法唯一定位类目 → 直接报错，不进流程
+{
+  const _segs = CAT.split('>').map((x) => x.trim()).filter(Boolean);
+  if (_segs.length < 2) {
+    console.log('[侦察] ❌ cat_too_short: 需要完整路径（如 "居家饰品 > 贴饰 > 背景墙贴"），当前只有 ' + _segs.length + ' 段: ' + CAT);
+    process.exit(2);
+  }
+}
 const KEYWORD = String(CFG.keyword || '');
 const WITH_OPTIONS = CFG.withOptions !== false;
 const OUT_DIR = String(CFG.out || 'D:/ego-pdd/category-profiles');
@@ -78,8 +86,16 @@ if (!onForm) {
   await flow.openManualCategoryPicker(page).catch(() => {});
   await sleep(1000);
   const sc = await flow.searchCategory(page, CAT, { keyword: KEYWORD, confirm: true }).catch((e) => ({ err: String(e.message).slice(0, 100) }));
+
+// ★ C3（报告 2026-12-04）：选类目失败就**立即中止**，
+//   否则会对当前页面（上一个类目的表单）dump，写出脏 profile（ok:true 但类目是错的）
+if (!sc || sc.ok !== true) {
+  console.log('[侦察] ❌ 选类目失败，中止（不写 profile）:', JSON.stringify(sc).slice(0, 200));
+  process.exit(3);
+}
   console.log('[侦察] 类目 =', JSON.stringify(sc).slice(0, 200));
-  const nx = await flow.goNextToForm(page).catch((e) => ({ err: String(e.message).slice(0, 100) }));
+  // fix: 必须把类目路径传进去，否则「推荐使用以下分类」面板里找不到目标叶子卡
+  const nx = await flow.goNextToForm(page, { cat: CAT }).catch((e) => ({ err: String(e.message).slice(0, 100) }));
   console.log('[侦察] 进表单 =', JSON.stringify(nx).slice(0, 160));
   await sleep(2500);
   await flow.dismissOverlays(page).catch(() => {});

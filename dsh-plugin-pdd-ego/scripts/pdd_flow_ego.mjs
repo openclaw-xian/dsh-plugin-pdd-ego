@@ -259,7 +259,17 @@ export async function searchCategory(page, categoryText, { keyword = "", timeout
       const texts = items.map((e) => (e.textContent || "").replace(/\s+/g, " ").trim());
       const isHit = (x) => {
         const a = seg(x);
-        if (!a.length || a.length > ts.length) return false;
+        // ★ C1（报告 2026-12-04）：支持叶子名 —— 只要一方是另一方的后缀即可
+        //   原来要求「候选段数 ≤ 目标段数」→ cat='墙贴'（1 段）vs 候选 3 段 → 永远不匹配
+        if (!a.length || !ts.length) return false;
+        const _isSuffix = (x, y) => {
+          const A = x.map((p) => String(p).trim());
+          const B = y.map((p) => String(p).trim());
+          const n = Math.min(A.length, B.length);
+          for (let i = 1; i <= n; i++) if (A[A.length - i] !== B[B.length - i]) return false;
+          return true;
+        };
+        if (!_isSuffix(a, ts)) return false;
         for (let i = 0; i < a.length; i++) if (a[a.length - 1 - i] !== ts[ts.length - 1 - i]) return false;
         return true;
       };
@@ -330,6 +340,27 @@ export async function searchCategory(page, categoryText, { keyword = "", timeout
 
 /** 点「下一步」进表单并等表单骨架就绪 */
 export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
+  // ★ FIX(2026-12-04)：残留的「选择商品分类」弹窗会盖住表单。
+  //   该弹窗底部按钮常在视口外（实测 vh=524、按钮 y=527），坐标点击永远打不中 →
+  //   必须用 DOM click 关掉，否则「下一步」点了也没反应。
+  for (let _i = 0; _i < 3; _i++) {
+    const _closed = await page
+      .evaluate(() => {
+        const n = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const modal = [...document.querySelectorAll('div')]
+          .filter((e) => e.offsetParent && n(e).includes('选择商品分类') && n(e).includes('已选分类'))
+          .sort((a, b) => n(a).length - n(b).length)[0];
+        if (!modal) return null;
+        const btn = [...modal.querySelectorAll('button')].filter((b) => b.offsetParent).find((b) => n(b) === '取消');
+        if (btn) { btn.click(); return 'cancel'; }
+        return 'no_cancel';
+      })
+      .catch(() => null);
+    if (!_closed) break;
+    console.log('[上架] ② 关闭残留的「选择商品分类」弹窗:', _closed);
+    await sleep(1200);
+  }
+
   // ★★ B15：平台偶发「推荐使用以下分类」面板，它会**取代**「下一步」按钮 →
   //   光重试点下一步没用，必须**先点面板里符合目标的那个分类卡**
   {
@@ -379,7 +410,23 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
     { timeoutMs: 12000, intervalMs: 500, label: 'reco-panel-gone' },
   ).catch(() => null);
 
-  let clicked = await clickText(page, '下一步', { exact: false, timeoutMs });
+  // ★ FIX(2026-12-04)：优先 DOM click 点「下一步」，坐标点击在按钮被遮挡/在视口外时会静默失败
+  const _clickNext = async () => {
+    const dom = await page
+      .evaluate(() => {
+        const vis = (e) => !!(e && e.offsetParent);
+        const n = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const b = [...document.querySelectorAll('button')].filter((x) => vis(x) && /^下一步/.test(n(x))).pop();
+        if (!b) return false;
+        b.scrollIntoView({ block: 'center' });
+        b.click();
+        return true;
+      })
+      .catch(() => false);
+    if (dom) return { ok: true, how: 'dom_click' };
+    return clickText(page, '下一步', { exact: false, timeoutMs });
+  };
+  let clicked = await _clickNext();
   const deadline = Date.now() + 45000;
   let _retry = 0;
   let last = null;
@@ -410,7 +457,7 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
     if (!ready.hasCarousel && _retry < 3 && Date.now() > deadline - 45000 + (_retry + 1) * 4000) {
       _retry++;
       console.log('[上架] ② 尚未进表单 → 重试点「下一步」第', _retry, '次');
-      clicked = (await clickText(page, '下一步', { exact: false, timeoutMs: 5000 }).catch(() => clicked)) || clicked;
+      clicked = (await _clickNext().catch(() => clicked)) || clicked;
     }
     await sleep(500);
   }
@@ -5066,10 +5113,32 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         const i = t.indexOf(kw);
         if (i >= 0) notes.push(t.slice(i, i + 80));
       }
+      // ★ E（报告 2026-12-04）：原来直接截 240 字的**整段页面文本**（混进「AI素材工具/预览/换一换」等废话）
+      //   → 改成从里面**抽结构化字段**：ratio / minPx / maxMB / maxCount / maxSeconds，同时保留 raw
+      const _parseImgReq = (raw) => {
+        const out = {};
+        const ratio = raw.match(/(\d+\s*:\s*\d+(?:\s*(?:\u6216|\/|,|\u3001)\s*\d+\s*:\s*\d+)*)/);
+        if (ratio) out.ratio = ratio[1].split(/[\u6216\/,\u3001]/).map((x) => x.replace(/\s+/g, '')).filter(Boolean);
+        const px = raw.match(/(?:\u5bbd\u9ad8)?(?:\u5747)?\u5927\u4e8e\s*(\d+)\s*px/i) || raw.match(/\u5c3a\u5bf8\s*(\d+)\s*[x\u00d7]\s*(\d+)/i);
+        if (px) out.minPx = Number(px[1]);
+        const mb = raw.match(/(\d+(?:\.\d+)?)\s*M\s*B?/i) || raw.match(/\u5927\u5c0f\s*(\d+(?:\.\d+)?)\s*M/i);
+        if (mb) out.maxMB = Number(mb[1]);
+        const cnt = raw.match(/(?:\u6700\u591a|\u4e0a\u4f20)\s*(\d+)\s*\u5f20/) || raw.match(/\u5df2\u4e0a\u4f20\s*\d+\s*\/\s*(\d+)/);
+        if (cnt) out.maxCount = Number(cnt[1]);
+        const sec = raw.match(/(\d+)\s*\u79d2/);
+        if (sec) out.maxSeconds = Number(sec[1]);
+        return out;
+      };
       const imageReqs = {};
       for (const kw of ["商品轮播图", "商品辅助图", "商品详情", "商品视频", "商品讲解视频", "商详视频"]) {
         const i = t.indexOf(kw);
-        if (i >= 0) imageReqs[kw] = t.slice(i, i + 240);
+        if (i < 0) continue;
+        // 只取到下一个「标题式小节」为止（避免把整页都带进来）
+        const tail = t.slice(i, i + 400);
+        const cutAt = tail.search(/(AI\u7d20\u6750\u5de5\u5177|\u9884\u89c8|\u66f4\u6362|\u4e0a\u4f20\u56fe\u7247\u540e|\u5546\u54c1辅\u52a9\u56fe|\u6807题\u63a8\u8350|\u641c索\u70ed\u8bcd|\u5546\u54c1\u5c5e\u6027)/);
+        const raw = (cutAt > 20 ? tail.slice(0, cutAt) : tail.slice(0, 160)).replace(/\s+/g, ' ').trim();
+        const parsed = _parseImgReq(raw);
+        imageReqs[kw] = Object.keys(parsed).length ? { ...parsed, raw } : { raw };
       }
       const m = t.match(/商品分类\s*([^\n]{0,60})修改分类/);
       return { url: location.href.slice(0, 200), category: m ? m[1].trim() : null, attrs: rows, notes, imageReqs, hasSpecBlock: !!specHead };
