@@ -450,8 +450,10 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
         const nextBtn = [...document.querySelectorAll('button')].filter((b) => vis(b) && /^\u4e0b\u4e00\u6b65/.test(n(b))).pop();
         const disabled = !!(nextBtn && (nextBtn.disabled || /disabled/i.test(String(nextBtn.className || ''))));
         const needsQual = /(\u8d44\u8d28|\u8bb8\u53ef\u8bc1|\u627f\u8bfa\u51fd|\u5907\u6848\u51ed\u8bc1|\u5c0f\u4f5c\u574a)/.test(body);
-        if (!needsQual && !(disabled && needsQual)) return null;
-        if (!needsQual) return null;
+        // ★ 收紧条件：必须「有资质字样」**且**（下一步 disabled 或 出现承诺函勾选）
+        //   （服装等普通类目页面也有「商品资质」字样，只看字样会误报）
+        const _agree = /\u6211\u5df2\u9605\u8bfb\u5e76\u540c\u610f/.test(body);
+        if (!(needsQual && (disabled || _agree))) return null;
         const m = body.match(/(\u98df\u54c1\u751f\u4ea7\u8bb8\u53ef\u8bc1|\u98df\u54c1\u7ecf\u8425\u8bb8\u53ef\u8bc1|\u4ec5\u9500\u552e\u9884\u5305\u88c5\u98df\u54c1\u5907\u6848\u51ed\u8bc1|\u5c0f\u4f5c\u574a\u8bb8\u53ef\u8bc1|\u98df\u54c1\u7ecf\u8425\u627f\u8bfa\u51fd)/g);
         return { disabled, quals: m ? [...new Set(m)] : [], needAgree: /\u6211\u5df2\u9605\u8bfb\u5e76\u540c\u610f/.test(body) };
       })
@@ -2397,6 +2399,48 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
     }
     if (MODE === "skip") wants = [];
 
+    // ★ 新形态（服装类尺码，用户截图 2026-12-04）：尺码是**纯 checkbox 多选**，
+    //   没有数字输入框（只有一个「自定义尺码」）→ 先按「行文本匹配」勾选，勾不上的再填数字
+    {
+      const _checked = await page
+        .evaluate(({ label, vals }) => {
+          const n = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\\s+/g, ' ').trim();
+          const vis = (e) => !!(e && e.offsetParent);
+          const zoneEl = [...document.querySelectorAll('div,section,li,tr')]
+            .filter((e) => vis(e) && n(e).includes(label) && e.querySelector('input[type="checkbox"]'))
+            .sort((a, b) => n(a).length - n(b).length)[0];
+          const scope = zoneEl || document;
+          const cbs = [...scope.querySelectorAll('input[type="checkbox"]')].filter(vis);
+          const rowText = (cb) => {
+            let p = cb.closest('label,div,li,tr');
+            for (let i = 0; i < 4 && p; i++) {
+              const t = n(p);
+              if (t && t.length <= 40) return t;
+              p = p.parentElement;
+            }
+            return '';
+          };
+          const done = [];
+          const miss = [];
+          for (const v of vals) {
+            const vv = String(v ?? '').trim();
+            if (!vv) continue;
+            const cb = cbs.find((c) => {
+              const t = rowText(c);
+              if (!t) return false;
+              if (/\\u81ea\\u5b9a\\u4e49/.test(t)) return false;
+              return t === vv || t.startsWith(vv) || t.includes(vv);
+            });
+            if (cb) { if (!cb.checked) cb.click(); done.push(vv); } else { miss.push(vv); }
+          }
+          return { done, miss };
+        }, { label: zone.label, vals: wants })
+        .catch(() => ({ done: [], miss: wants }));
+      filled.push(...(_checked.done || []));
+      wants = _checked.miss || [];
+      if ((_checked.done || []).length) console.log('[上架] ⑤d 自带区「' + zone.label + '」勾选=' + JSON.stringify(_checked.done));
+    }
+
     const phs = (zone.placeholders || []).filter((p) => /厚度|自定义/.test(p));
     const filled = [];
     for (let k = 0; k < wants.length; k++) {
@@ -2445,8 +2489,14 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
       continue;
     }
     const values = (dimValues[i] || []).map(String);
-    const r = zone.checkbox > 0 && !(zone.placeholders || []).some((p) => !/备注/.test(p) && p)
-      ? await fillCheckboxZone(zone, values)
+    // ★ 服装类尺码（2026-12-04）：有 checkbox 就**先试勾选**，
+    //   勾上了就用它（尺码的 placeholder 是「未使用模板」，不能据此判断走文本路径）
+    const r = zone.checkbox > 0
+      ? await (async () => {
+          const _cbz = await fillCheckboxZone(zone, values).catch(() => null);
+          if (_cbz && Array.isArray(_cbz.filled) && _cbz.filled.length) return _cbz;
+          return await fillTextZone(zone, values);
+        })()
       : await fillTextZone(zone, values);
     out.filled[String(dim)] = { label: zone.label, ...r };
   }
