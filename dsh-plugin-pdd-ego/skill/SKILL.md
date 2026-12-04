@@ -115,7 +115,7 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 | `docs/素材包出包规范.md` | 14 节：目录结构 / 4 sheet / R1-R5 行结构 / 下拉机制 / 校验规则 / 9 个坑 / 3 维矩阵 / 上架层实测 / 侦察问题处理 |
 | `docs/单维与自带区-实测补充.md` | 21 节：四种规格形态、厚度填值、"款式"选不中的真相 |
 | `docs/templates/素材包模板.xlsx` | 空模板（填完即用） |
-| `docs/SKILL-完整版.md` | 本文件的完整版（含 run-config 全表/视频/并发/退出码） |
+| \docs/SKILL-完整版.md\ | **历史存档（不再维护）**：v1.1.67 完整版，仅查历史细节用 |
 | `scripts/ASK-BEFORE-LISTING.md` | 上架前必问清单（详细版） |
 
 ---
