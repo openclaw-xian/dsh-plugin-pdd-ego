@@ -2421,12 +2421,16 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
     }
     if (MODE === "skip") wants = [];
 
+
+
+    const phs = (zone.placeholders || []).filter((p) => /厚度|自定义/.test(p));
+    const filled = [];
     // ★ 新形态（服装类尺码，用户截图 2026-12-04）：尺码是**纯 checkbox 多选**，
     //   没有数字输入框（只有一个「自定义尺码」）→ 先按「行文本匹配」勾选，勾不上的再填数字
     {
       const _checked = await page
         .evaluate(({ label, vals }) => {
-          const n = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\\s+/g, ' ').trim();
+          const n = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
           const vis = (e) => !!(e && e.offsetParent);
           const zoneEl = [...document.querySelectorAll('div,section,li,tr')]
             .filter((e) => vis(e) && n(e).includes(label) && e.querySelector('input[type="checkbox"]'))
@@ -2450,7 +2454,7 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
             const cb = cbs.find((c) => {
               const t = rowText(c);
               if (!t) return false;
-              if (/\\u81ea\\u5b9a\\u4e49/.test(t)) return false;
+              if (/\u81ea\u5b9a\u4e49/.test(t)) return false;
               return t === vv || t.startsWith(vv) || t.includes(vv);
             });
             if (cb) { if (!cb.checked) cb.click(); done.push(vv); } else { miss.push(vv); }
@@ -2463,8 +2467,6 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
       if ((_checked.done || []).length) console.log('[上架] ⑤d 自带区「' + zone.label + '」勾选=' + JSON.stringify(_checked.done));
     }
 
-    const phs = (zone.placeholders || []).filter((p) => /厚度|自定义/.test(p));
-    const filled = [];
     for (let k = 0; k < wants.length; k++) {
       const pos = await locateValueBox({ ...zone, placeholders: phs }, k);
       if (!pos) break;
