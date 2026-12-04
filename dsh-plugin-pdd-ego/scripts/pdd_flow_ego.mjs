@@ -5521,7 +5521,7 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
           return existingTypes;
         }
         out.specTypesSource = 'button_not_found';
-        console.log('[侦察] 规格类型枚举：**既没**「添加规格类型」按钮、页面**也没**已有类型 → 返回空（该类目不支持自建规格类型）');
+        console.log('[侦察] 规格类型枚举：既没「添加规格类型」按钮、页面也没已有类型 → 返回空（该类目不支持自建规格类型）');
         return [];
       }
       // 4.3 等**类型输入框数量增加**（最多 6s）
