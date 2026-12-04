@@ -5125,8 +5125,31 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         if (mb) out.maxMB = Number(mb[1]);
         const cnt = raw.match(/(?:\u6700\u591a|\u4e0a\u4f20)\s*(\d+)\s*\u5f20/) || raw.match(/\u5df2\u4e0a\u4f20\s*\d+\s*\/\s*(\d+)/);
         if (cnt) out.maxCount = Number(cnt[1]);
-        const sec = raw.match(/(\d+)\s*\u79d2/);
-        if (sec) out.maxSeconds = Number(sec[1]);
+        // ★ E（回归报告 2026-12-04）：秒/分钟要统一换算；「A～B」区间要分别取 min/max
+        const _toSec = (num, unit) => {
+          const v = Number(num);
+          if (!Number.isFinite(v)) return null;
+          return /\u5206\u949f?/.test(unit || '') ? Math.round(v * 60) : v;
+        };
+        // 区间：10秒～5分钟 / 10~30秒
+        const rng = raw.match(/(\d+(?:\.\d+)?)\s*(\u79d2|\u5206\u949f?)?\s*[\uff5e~\-\u81f3]\s*(\d+(?:\.\d+)?)\s*(\u79d2|\u5206\u949f?)/);
+        if (rng) {
+          const lo = _toSec(rng[1], rng[2] || rng[4]);
+          const hi = _toSec(rng[3], rng[4]);
+          if (lo !== null) out.minSeconds = lo;
+          if (hi !== null) out.maxSeconds = hi;
+        } else {
+          // 单值：优先「以内/不超过」后面的时长作 max；否则取第一个
+          const mins = [...raw.matchAll(/(\d+(?:\.\d+)?)\s*(\u79d2|\u5206\u949f?)/g)];
+          if (mins.length) {
+            const cands = mins.map((mm) => ({ s: _toSec(mm[1], mm[2]), raw: mm[0] })).filter((x) => x.s !== null);
+            if (cands.length === 1) out.maxSeconds = cands[0].s;
+            else if (cands.length > 1) {
+              out.minSeconds = Math.min(...cands.map((x) => x.s));
+              out.maxSeconds = Math.max(...cands.map((x) => x.s));
+            }
+          }
+        }
         return out;
       };
       const imageReqs = {};

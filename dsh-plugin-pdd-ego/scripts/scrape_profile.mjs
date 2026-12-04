@@ -60,6 +60,7 @@ try {
     const np = await task.newPage().catch(() => null);
     if (np) {
       page = np;
+      globalThis.__MADE_NEW_PAGE = true;   // ★ F：记下是我们新建的，结束时关掉
     }
   }
 } catch (e) {}
@@ -172,3 +173,11 @@ console.log('[侦察] 属性列表 =');
 for (const a of prof.attrs) {
   console.log('   - ' + a.label + ' [' + a.control + '] ph=' + a.placeholder + (a.options ? ' opts=' + a.options.length : ''));
 }
+
+// ★ F（回归报告 2026-12-04）：侦察用的临时标签页要关掉（只关我们自己新建的）
+try {
+  if (globalThis.__MADE_NEW_PAGE && page) {
+    await page.close();
+    console.log('[侦察] 已关闭侦察用的临时标签页');
+  }
+} catch (e) {}

@@ -425,24 +425,26 @@ export function apply(ctx, config) {
         const r = await runCmd(cfg.egoBrowser, ['nodejs', '-e', script], { timeoutMs: 1500000 })
         const text = cleanLog(r.stdout) || cleanLog(r.stderr) || String(r.error || '')
         const m = text.match(/\[侦察\] 结果 = (.+)/)
-        // ★ D（报告 2026-12-04）：侦察失败（profile.ok===false）要**透传为 ok:false**，
-        //   否则调用方会拿着空 profile 当成功继续出包
-        let _profOk = true;
-        let _profReason = null;
+        // ★★ D（回归报告 2026-12-04，修正）：路径必须从 **text 的正则结果**取，
+        //   不能读 `r.profilePath` —— runCmd 只返回 {ok, stdout, stderr}，没有 profilePath/log 字段！
+        //   （旧版本之所以能拿到，是因为宿主进程内存里跑的是更早的实现）
+        const profilePath = m ? m[1].trim() : null
+        let _profOk = true
+        let _profReason = null
         try {
-          if (r && r.profilePath && existsSync(r.profilePath)) {
-            const _p = JSON.parse(readFileSync(r.profilePath, 'utf8'));
+          if (profilePath && existsSync(profilePath)) {
+            const _p = JSON.parse(readFileSync(profilePath, 'utf8'))
             if (_p && _p.ok === false) {
-              _profOk = false;
-              _profReason = _p.reason || _p.reconError || 'profile_not_ok';
+              _profOk = false
+              _profReason = _p.reason || _p.reconError || 'profile_not_ok'
             }
           }
         } catch (e) {}
         return {
           ok: (r && r.ok) !== false && _profOk,
-          profilePath: r && r.profilePath,
+          profilePath,
           profileNotOk: _profOk ? undefined : _profReason,
-          log: r && r.log,
+          log: text.slice(-2000),
           result: r,
         };
       },
