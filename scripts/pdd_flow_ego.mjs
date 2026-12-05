@@ -4643,7 +4643,6 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
           JSON.stringify(_got2) + " 期望:" + JSON.stringify(_want2) + (_miss2.length ? " 缺:" + JSON.stringify(_miss2) : ""));
       }
     }
-    add("spec_values_dim2", "pass", "单自建规格类型时无第二维");
   }
 
   // 虚拟列表下 raw.rows 只是可见行（如 72 行只渲染 18 行）→ 用跨窗口扫描结果
