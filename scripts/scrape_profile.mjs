@@ -166,7 +166,14 @@ try {
   await new Promise((r) => setTimeout(r, 800));
   const bz = await flow.fillCatalogBuiltinZones(page, [], [], {}, {}, {}).catch(() => null);
   if (!prof.builtinZones || !prof.builtinZones.length) {
-    prof.builtinZones = ((bz && bz.probe) || []).map((z) => ({ label: z.label, shape: z.shape, ph: z.ph || [] }));
+    // ★ L7（修复说明）：保留 unitOptions / numeric（之前这里把它们丢了）
+    prof.builtinZones = ((bz && bz.probe) || []).map((z) => ({
+      label: z.label,
+      shape: z.shape,
+      ph: z.ph || [],
+      ...(Array.isArray(z.unitOptions) && z.unitOptions.length ? { unitOptions: z.unitOptions } : {}),
+      ...(z.numeric ? { numeric: true } : {}),
+    }));
   }
   console.log('[侦察] 自带规格区 =', (prof.builtinZones || []).length, JSON.stringify((prof.builtinZones || []).map((z) => z.label)));
 } catch (e) {

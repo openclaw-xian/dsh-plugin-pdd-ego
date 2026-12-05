@@ -1115,7 +1115,7 @@ export async function readAttr(page, label) {
     const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
     const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter((e) => e.offsetParent);
     for (const n of nodes) {
-      const l = norm(n.querySelector("label")?.innerText || "").replace(/^重要/, "");
+      const l = norm(n.querySelector("label")?.innerText || "").replace(/^重要\s*/, "");
       if (l !== lab) continue;
       const inp = n.querySelector("input");
       const sv = norm([...n.querySelectorAll('[class*="selectValue"]')].map((e) => e.innerText).join(" "));
@@ -1142,7 +1142,7 @@ export async function applyAttributesByCandidates(page, attrs) {
         const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
         const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter((e) => e.offsetParent);
         for (const n of nodes) {
-          if (norm(n.querySelector("label")?.innerText || "").replace(/^重要/, "") !== lab) continue;
+          if (norm(n.querySelector("label")?.innerText || "").replace(/^重要\s*/, "") !== lab) continue;
           const inp = n.querySelector("input");
           if (!inp || !inp.offsetParent) return null;
           inp.scrollIntoView({ block: "center" });
@@ -1302,7 +1302,7 @@ export async function applyAttributesByCandidates(page, attrs) {
           const norm = (x) => (x || "").replace(/\s+/g, " ").trim();
           const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter((e) => e.offsetParent);
           for (const n of nodes) {
-            if (norm(n.querySelector("label")?.innerText || "").replace(/^重要/, "") !== lab) continue;
+            if (norm(n.querySelector("label")?.innerText || "").replace(/^重要\s*/, "") !== lab) continue;
             const inp = n.querySelector("input");
             if (inp && inp.offsetParent) {
               const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
@@ -1416,7 +1416,7 @@ export async function fillDirectAttrs(page, pairs) {
       let done = false;
       const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter((e) => e.offsetParent);
       for (const n of nodes) {
-        if (norm(n.querySelector("label")?.innerText || "").replace(/^重要/, "") !== label) continue;
+        if (norm(n.querySelector("label")?.innerText || "").replace(/^重要\s*/, "") !== label) continue;
         const inp = [...n.querySelectorAll("input")].find((e) => e.offsetParent && e.type !== "file" && !/请选择/.test(e.placeholder || ""));
         if (!inp) { out.push({ label, value: null, how: "skip_dropdown" }); done = true; break; }
         if (String(inp.value) !== String(value)) {
@@ -2206,7 +2206,7 @@ export async function probeRequiredAttributes(page) {
         if (!inp || !inp.offsetParent || inp.type === "file") continue;
         const fieldIsImportant = /^重要/.test(labelText) || new RegExp("重要" + labelText.replace(/重要/, "")).test(rowText.slice(0, 40)) || /重要/.test(rowText.slice(0, 30));
         if (!fieldIsImportant) break;
-        const name = labelText.replace(/^重要/, "").replace(/请选择.*/, "").trim();
+        const name = labelText.replace(/^重要\s*/, "").replace(/请选择.*/, "").trim();
         if (!name || isNoise(name) || name.length > 12) break;
         const empty = !inp.value || inp.value === "请选择";
         required.push({ label: name, value: inp.value || "" });
@@ -2743,8 +2743,48 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
           ignored.push({ label: name, reason: "spec_type_input", ph: phAll.slice(0, 2) });
           continue;
         }
+        // ★ L3（修复说明）：**范围限定**——排除「价格及库存」表格里的行
+        //   （那里也有很多短标签：库存/拼单价/单买价/规格编码/启用·停用）
+        {
+          let anc = lab;
+          let inPrice = false;
+          for (let i3 = 0; i3 < 10 && anc; i3++) {
+            anc = anc.parentElement;
+            if (!anc) break;
+            const t3 = n(anc.textContent || '').slice(0, 200);
+            if (/价格及库存|批量设置|规格编码|拼单价|单买价/.test(t3) && t3.length < 120) {
+              inPrice = true;
+              break;
+            }
+          }
+          if (inPrice) {
+            ignored.push({ label: name, reason: 'price_table_ui' });
+            continue;
+          }
+        }
         seen.add(name);
-        zones.push({ label: name, ...hit });
+        // ★ L7（修复说明）：记录**单位候选 + 是否数值框**
+        //   用户不可能知道要填「10」而不是「10片/盒」→ profile 里要有约束信息
+        let _unitOptions = [];
+        let _numeric = false;
+        try {
+          let row2 = lab;
+          for (let i2 = 0; i2 < 5 && row2; i2++) {
+            row2 = row2.parentElement;
+            if (!row2) break;
+            const sel = row2.querySelector('select, [class*="select"], [role="combobox"]');
+            if (sel) {
+              const opts = sel.tagName === 'SELECT'
+                ? [...sel.options].map((o) => String(o.textContent || '').trim())
+                : [...sel.querySelectorAll('[role="option"], li, [class*="option"]')].map((o) => (o.textContent || '').trim());
+              const _u = [...new Set(opts.filter((x) => x && x.length <= 6))];
+              if (_u.length && !_unitOptions.length) _unitOptions = _u.slice(0, 8);
+            }
+          }
+          _numeric = /自定义(净含量|包装规格|厚度|克重|重量|尺码)/.test(hit.placeholders.join('|'))
+            || (hit.text > 0 && /数字|量|重|幅/.test(name));
+        } catch (e) {}
+        zones.push({ label: name, ...hit, unitOptions: _unitOptions, numeric: _numeric });
       }
       return { ok: true, zones, ignored };
     })
@@ -2763,7 +2803,13 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
   };
 
   const out = {
-    probe: ZONES.map((z) => ({ label: z.label, shape: z.checkbox > 0 ? "checkbox+" + (z.text > 0 ? "number" : "none") : z.text > 1 ? "text-pair" : "text", ph: z.placeholders })),
+    probe: ZONES.map((z) => ({
+      label: z.label,
+      shape: z.checkbox > 0 ? "checkbox+" + (z.text > 0 ? "number" : "none") : z.text > 1 ? "text-pair" : "text",
+      ph: z.placeholders || [],
+      ...(Array.isArray(z.unitOptions) && z.unitOptions.length ? { unitOptions: z.unitOptions } : {}),
+      ...(z.numeric ? { numeric: true } : {}),
+    })),
     ignored: IGNORED.map((x) => x.label + "(" + x.reason + ")"),
     filled: {},
     skipped: [],
@@ -4308,7 +4354,7 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
 
     const props = {};
     for (const n of [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis)) {
-      const lab = norm(n.querySelector("label")?.innerText || "").replace(/^重要/, "");
+      const lab = norm(n.querySelector("label")?.innerText || "").replace(/^重要\s*/, "");
       const input = n.querySelector("input");
       const sv = norm([...n.querySelectorAll('[class*="selectValue"]')].map((e) => e.innerText).join(" "));
       props[lab] = (input && input.value) || sv || "";
@@ -5350,6 +5396,10 @@ export function dimToken(v) {
 const LABEL = "运费模板";
 
 const LOCAL = String.raw`
+// ★ L5（修复说明）：属性 label 归一化——去「*」、去「重要」前缀、去空白
+//   用在**所有**按 label 匹配的地方（填属性、填自带区、validateForm、recon），避免「重要保质期」匹不上「保质期」
+const normLabel = (x) => String(x || "").replace(/^[*＊\s]+/, "").replace(/^重要\s*/, "").replace(/\s+/g, "").trim();
+
 const norm = (s) => String(s || "").split(/\s+/).join(" ").trim();
 const vis = (e) => !!(e && e.offsetParent);
 const rectOf = (e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; };
