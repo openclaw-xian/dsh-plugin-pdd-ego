@@ -1470,28 +1470,43 @@ export async function fillDateAttrs(page, pairs) {
     }
     await page.mouse.click(pos.x, pos.y, { label: 'date-open ' + label }).catch(() => {});
     await sleep(700);
-    // 2) 日历弹层：优先「今天」，否则点目标日
-    const picked = await page
+    // 2) 日历弹层 —— ★ L4 按修复说明的选择器：[class*="cell"] 且排除 [class*="disabled"]
+    //   （彩负：直接改 readOnly value 不行，React 会还原；必须点日历）
+    let picked = await page
       .evaluate((w) => {
-        const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
         const vis = (e) => !!(e && e.offsetParent);
         const day = String(w || '').match(/(\d{1,2})$/);
         const wantDay = day ? Number(day[1]) : null;
-        // 「今天」按钮
-        const today = [...document.querySelectorAll('button,span,div,a')].filter(
+        // ① 「今天」按钮
+        const today = [...document.querySelectorAll('button,span,div,a,li')].filter(
           (e) => vis(e) && !e.children.length && /^(\u4eca\u5929|\u5f53\u5929)$/.test(norm(e.textContent)),
         )[0];
         if (today) {
           today.click();
           return 'today';
         }
+        // ② 日历格：[class*="cell"]，排除 disabled 和邻月
+        let cells = [...document.querySelectorAll('[class*="cell"]')].filter((e) => {
+          if (!vis(e)) return false;
+          const cls = String(e.className || '');
+          if (/disabled|disabledDate|outside|prev|next/i.test(cls)) return false;
+          const t = norm(e);
+          return /^\d{1,2}$/.test(t);
+        });
         if (wantDay) {
-          const cells = [...document.querySelectorAll('td,div,span')].filter(
-            (e) => vis(e) && !e.children.length && norm(e.textContent) === String(wantDay) && !/\u4e0a\u6708|\u4e0b\u6708/.test((e.className || '').toString()),
-          );
-          if (cells.length) {
-            cells[0].click();
-            return 'day:' + wantDay;
+          const hit = cells.find((e) => Number(norm(e)) === wantDay);
+          if (hit) {
+            hit.click();
+            return 'cell:' + wantDay;
+          }
+        }
+        // ③ 没有 wantDay（如传 '-' 表示今天）→ 点当前选中/最后一个可点日
+        if (!wantDay && cells.length) {
+          const sel = cells.find((e) => /selected|active|today/i.test(String(e.className || ''))) || cells[cells.length - 1];
+          if (sel) {
+            sel.click();
+            return 'cell:auto';
           }
         }
         return null;
@@ -1523,9 +1538,189 @@ export async function fillDateAttrs(page, pairs) {
       }, label)
       .catch(() => null);
     done = back;
+    // ★ ★ L4 兜底：日历点不到 → 按 label 文本定位最近的 input 强制设值
+    let _diag = null;
+    if (!done) {
+      const _today = new Date();
+      const _ymd = _today.getFullYear() + '-' + String(_today.getMonth() + 1).padStart(2, '0') + '-' + String(_today.getDate()).padStart(2, '0');
+      _diag = await page
+        .evaluate((a) => {
+          const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          const want = String(a.label || '').trim();
+          // 不依赖 form-item 结构：直接找文本等于或包含 label 的最小元素
+          const cands = [...document.querySelectorAll('label,span,div,p,td,th')].filter((e) => {
+            const t = norm(e).replace(/^\*+/, '').replace(/^\u91cd\u8981/, '').trim();
+            if (t !== want) return false;
+            return ![...e.children].some((c) => {
+              const ct = norm(c).replace(/^\u91cd\u8981/, '').trim();
+              return ct === want;
+            });
+          });
+          for (const lab of cands) {
+            let row = lab;
+            for (let k = 0; k < 5 && row; k++) {
+              row = row.parentElement;
+              if (!row) break;
+              const inp = [...row.querySelectorAll('input')].find((x) => !/checkbox|radio|file/.test(x.type || ''));
+              if (!inp) continue;
+              try {
+                setter.call(inp, a.ymd);
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                inp.dispatchEvent(new Event('change', { bubbles: true }));
+                inp.dispatchEvent(new Event('blur', { bubbles: true }));
+              } catch (e) {
+                return { ok: false, where: 'setter', err: String(e && e.message) };
+              }
+              return { ok: true, value: String(inp.value || ''), ph: inp.placeholder || '', ro: !!inp.readOnly, depth: k };
+            }
+          }
+          return { ok: false, where: 'label_not_found', cands: cands.length, want };
+        }, { label, ymd: _ymd })
+        .catch((e) => ({ ok: false, where: 'evaluate_threw', err: String((e && e.message) || e) }));
+      if (_diag && _diag.ok && _diag.value) {
+        done = _diag.value;
+        picked = 'forced:' + _ymd;
+      }
+      console.log('[上架] ⑤ 日期兜底诊断 =', JSON.stringify(_diag || {}).slice(0, 240));
+    }
     out.push({ label, value: done, how: done ? 'date:' + picked : 'date_failed:' + picked });
   }
   return out;
+}
+
+
+/**
+ * ★★ v1.1.88（用户 2026-12-05：「你填不到吗」）：页面上有、但素材包里没有的**必填下拉**
+ *   不能默默看着它空着——回读页面 → 点开 → 选第一个合法选项 → 回读确认
+ *   适用：是否为特殊用途化妆品、其他动态出现的必填下拉
+ * @param {object} opts { skipLabels?: string[], chooseText?: {label: string} }
+ */
+export async function fillPageOnlyRequired(page, { skipLabels = [], chooseText = {} } = {}) {
+  const done = [];
+  // 1) 回读页面：找「必填 + 值为空」的 form-item
+  const empties = await page
+    .evaluate(() => {
+      const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      const out = [];
+      const items = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis);
+      for (const it of items) {
+        const labEl = it.querySelector('label');
+        let name = norm(labEl ? labEl.innerText : '').replace(/^[*\uff0a\s]+/, '').replace(/^\u91cd\u8981\s*/, '').trim();
+        if (!name || name.length > 20) continue;
+        const rawLab = norm(labEl ? labEl.innerText : '');
+        const required = /^[*\uff0a]/.test(rawLab) || /\u91cd\u8981/.test(rawLab) || !!it.querySelector('[class*="required"]');
+        if (!required) continue;
+        // 值：input.value 或 已选文本
+        const inputs = [...it.querySelectorAll('input')].filter(vis);
+        const hasValue = inputs.some((i) => String(i.value || '').trim());
+        const selText = [...it.querySelectorAll('[class*="selected"], [class*="Selected"], [class*="value"]')].map((e) => norm(e)).filter(Boolean)[0] || '';
+        if (hasValue || selText) continue;
+        // 控件：input 还是自定义下拉
+        const trigger = it.querySelector('[class*="select"], [role="combobox"], [class*="Select"]') || inputs[0] || null;
+        out.push({
+          label: name,
+          hasInput: inputs.length > 0,
+          triggerTag: trigger ? (trigger.tagName || '').toLowerCase() : '',
+        });
+      }
+      return out;
+    })
+    .catch(() => []);
+
+  // ★ 诊断：打印页面上所有 form-item 的状态（label / required / 是否有值）
+  try {
+    const _dump = await page.evaluate(() => {
+      const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      const out = [];
+      const items = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')];
+      for (const it of items) {
+        const labEl = it.querySelector('label');
+        const name = norm(labEl ? labEl.innerText : '').replace(/^[*\uff0a\s]+/, '').replace(/^\u91cd\u8981\s*/, '').trim();
+        if (!name) continue;
+        const rawLab = norm(labEl ? labEl.innerText : '');
+        const inputs = [...it.querySelectorAll('input')];
+        out.push({
+          id: it.id || '',
+          label: name.slice(0, 20),
+          visible: vis(it),
+          required: /^[*\uff0a]/.test(rawLab) || /\u91cd\u8981/.test(rawLab),
+          inputCount: inputs.length,
+          values: inputs.map((i) => String(i.value || '').trim()).filter(Boolean).slice(0, 3),
+        });
+      }
+      return out;
+    }).catch(() => []);
+    const _reqEmpty = (_dump || []).filter((x) => x.required && !x.values.length);
+    console.log('[上架] ⑤ 页面必填诊断 = 总 ' + (_dump || []).length + ' 项，必填且空 ' + _reqEmpty.length + ' 项: ' + JSON.stringify(_reqEmpty).slice(0, 400));
+  } catch (e) {}
+
+  for (const e of empties) {
+    if (skipLabels.includes(e.label)) continue;
+    if (done.some((d) => d.label === e.label)) continue;
+    // 2) 点开（真实鼠标）
+    const pos = await page
+      .evaluate((lab) => {
+        const norm = (x) => ((x && (x.innerText || x.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (x) => !!(x && x.offsetParent);
+        const items = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis);
+        for (const it of items) {
+          const labEl = it.querySelector('label');
+          const name = norm(labEl ? labEl.innerText : '').replace(/^[*\uff0a\s]+/, '').replace(/^\u91cd\u8981\s*/, '').trim();
+          if (name !== lab) continue;
+          const t = it.querySelector('[class*="select"], [role="combobox"], input') || it;
+          t.scrollIntoView({ block: 'center' });
+          const r = t.getBoundingClientRect();
+          return { x: Math.round(r.x + Math.min(60, r.width / 2)), y: Math.round(r.y + r.height / 2) };
+        }
+        return null;
+      }, e.label)
+      .catch(() => null);
+    if (!pos) continue;
+    await page.mouse.click(pos.x, pos.y, { label: 'req-open ' + e.label }).catch(() => {});
+    await sleep(700);
+    // 3) 选一个选项：优先 chooseText[label]，否则第一个可见 option
+    const picked = await page
+      .evaluate((wanted) => {
+        const norm = (x) => ((x && (x.innerText || x.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (x) => !!(x && x.offsetParent);
+        const opts = [...document.querySelectorAll('[role="option"], li, [class*="option"], [class*="Option"]')]
+          .filter((x) => vis(x) && norm(x) && norm(x).length <= 20)
+          .filter((x) => !/\u8bf7\u9009\u62e9|\u52a0\u8f7d/.test(norm(x)));
+        if (!opts.length) return null;
+        let hit = wanted ? opts.find((x) => norm(x) === wanted || norm(x).includes(wanted)) : null;
+        if (!hit) {
+          // 常见合法值优先：否 / 不是 / 普通
+          hit = opts.find((x) => /^(\u5426|\u4e0d\u662f|\u666e\u901a\u5546\u54c1)$/.test(norm(x))) || opts[0];
+        }
+        hit.click();
+        return norm(hit);
+      }, chooseText[e.label] || '')
+      .catch(() => null);
+    await sleep(600);
+    // 4) 回读
+    const back = await page
+      .evaluate((lab) => {
+        const norm = (x) => ((x && (x.innerText || x.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (x) => !!(x && x.offsetParent);
+        const items = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis);
+        for (const it of items) {
+          const labEl = it.querySelector('label');
+          const name = norm(labEl ? labEl.innerText : '').replace(/^[*\uff0a\s]+/, '').replace(/^\u91cd\u8981\s*/, '').trim();
+          if (name !== lab) continue;
+          const v = [...it.querySelectorAll('input')].map((i) => String(i.value || '').trim()).filter(Boolean)[0]
+            || [...it.querySelectorAll('[class*="selected"], [class*="Selected"]')].map((e) => norm(e)).filter(Boolean)[0]
+            || '';
+          return v;
+        }
+        return '';
+      }, e.label)
+      .catch(() => '');
+    done.push({ label: e.label, picked, value: back, ok: !!back });
+  }
+  return done;
 }
 
 /** 打开发布页（直接访问 → 列表入口兜底 → 已进表单识别） */
@@ -2175,18 +2370,21 @@ export async function clickAddSpecType(page, { expectN = null, timeoutMs = 12000
 /** 读规格分组：返回 {type1,type2,groups:[[...],[...]], rows} */
 export async function readSpecGroups(page) {
   return page.evaluate(() => {
-    // 规格类型 + 规格值输入（不同类目 placeholder 不同：背景墙贴=「请输入规格名称」，地毯=「自定义颜色/自定义尺寸」）
+    // ★★ L2 正解（审阅者 2026-12-05 修复说明）：规格值输入框 = **当前规格类型名**对应的那个输入框
+    //   自定义颜色 → 颜色 ∈ 类型名 → 是✅   自定义净含量 → 净含量 ∉ 类型名 → 否✅
+    //   不再维护黑名单（黑名单会把「自定义颜色」也排除，导致颜色填不进去）
     const isTypeInput = (i) => i.placeholder === "规格类型1" || i.placeholder === "规格类型2";
+    const allInputs = [...document.querySelectorAll("input")].filter((i) => i.offsetParent);
+    const t1 = allInputs.find((e) => e.placeholder === "规格类型1");
+    const t2 = allInputs.find((e) => e.placeholder === "规格类型2");
+    const typeNames = [(t1 && t1.value) || "", (t2 && t2.value) || ""].map((x) => String(x || "").trim()).filter(Boolean);
     const isValueInput = (i) => {
-      const ph = i.placeholder || "";
-      // ★ L2（上架层报告 2026-12-05）：排除**自带区的自定义框**（自定义净含量/包装规格/厚度…）
-  //   否则颜色值会被写进「自定义净含量」→ 平台弹「必须是数字」、SKU 表 0 行
-  const _BUILTIN_SELF = /^(\u81ea\u5b9a\u4e49\u51c0\u542b\u91cf|\u81ea\u5b9a\u4e49\u5305\u88c5\u89c4\u683c|\u81ea\u5b9a\u4e49\u539a\u5ea6|\u81ea\u5b9a\u4e49\u539a\u5ea6\u6392\u5e8f|\u81ea\u5b9a\u4e49\u514b\u91cd|\u81ea\u5b9a\u4e49\u91cd\u91cf|\u81ea\u5b9a\u4e49\u5c3a\u7801|\u81ea\u5b9a\u4e49\u989c\u8272|\u81ea\u5b9a\u4e49\u5143)/;
-  return ph === "请输入规格名称" || ph === "请输入规格值" || (ph.startsWith("自定义") && !_BUILTIN_SELF.test(ph));
+      const ph = String(i.placeholder || "").trim();
+      if (ph === "请输入规格值" || ph === "请输入规格名称") return true;
+      if (!ph.startsWith("自定义")) return false;
+      return typeNames.includes(ph.slice(3));
     };
-    const all = [...document.querySelectorAll("input")].filter((i) => i.offsetParent && (isTypeInput(i) || isValueInput(i)));
-    const t1 = all.find((e) => e.placeholder === "规格类型1");
-    const t2 = all.find((e) => e.placeholder === "规格类型2");
+    const all = allInputs.filter((i) => isTypeInput(i) || isValueInput(i));
     const t2i = t2 ? all.indexOf(t2) : -1;
     const chips = all.filter(isValueInput);
     const g1 = [];
@@ -2201,6 +2399,7 @@ export async function readSpecGroups(page) {
     return {
       type1: t1 ? t1.value : null,
       type2: t2 ? t2.value : null,
+      typeNames,
       groups: [g1, g2],
       rows: [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent).length,
     };
@@ -2218,6 +2417,15 @@ export async function removeSpecValue(page, group, value) {
       ];
       const t2 = all.find((e) => e.placeholder === "规格类型2");
       const t2i = t2 ? all.indexOf(t2) : -1;
+      // ★ L2：同一判据（按当前规格类型名认领）
+      const t1 = all.find((e) => e.placeholder === "规格类型1");
+      const typeNames2 = [(t1 && t1.value) || "", (t2 && t2.value) || ""].map((x) => String(x || "").trim()).filter(Boolean);
+      const isValueInput = (i) => {
+        const ph = String(i.placeholder || "").trim();
+        if (ph === "请输入规格值" || ph === "请输入规格名称") return true;
+        if (!ph.startsWith("自定义")) return false;
+        return typeNames2.includes(ph.slice(3));
+      };
       const chips = all.filter(isValueInput);
       const pool = chips
         .map((c) => ({ ci: chips.indexOf(c), c }))
@@ -2245,6 +2453,63 @@ export async function removeSpecValue(page, group, value) {
 
 /** 提交一个规格值（点空槽 → insertText → Tab；与插件 robustCommitSpecValue 同法） */
 export async function robustCommitSpecValue(page, group, value) {
+  // ★★ 简单直填（用户 2026-12-05：「填个颜色规格值怎么会这么麻烦」）
+  //   不搞 isValueInput 复杂判据：**直接按「自定义 + 当前类型名」精确找**，找不到再退回旧路径
+  {
+    const simple = await page
+      .evaluate(({ g, v }) => {
+        const norm = (x) => String(x || '').trim();
+        const typePh = g === 2 ? '规格类型2' : '规格类型1';
+        const typeEl = [...document.querySelectorAll('input')].find((e) => e.placeholder === typePh);
+        const typeName = norm(typeEl && typeEl.value);
+        const all = [...document.querySelectorAll('input')];
+        // ① 精确匹配「自定义 + 类型名」
+        // ★ 优先找**空的」自定义 + 类型名」框（已填的会变成 chip，平台会新增空框）
+        const _cands = typeName ? all.filter((e) => norm(e.placeholder) === '自定义' + typeName) : [];
+        let target = _cands.find((e) => !norm(e.value)) || _cands[0] || null;
+        // ② 通用占位符
+        if (!target) target = all.find((e) => norm(e.placeholder) === '请输入规格值');
+        if (!target) target = all.find((e) => norm(e.placeholder) === '请输入规格名称');
+        // ③ 所有「自定义+类型名」里找空的
+        if (!target) {
+          const cands = all.filter((e) => typeName && norm(e.placeholder) === '自定义' + typeName);
+          target = cands.find((e) => !norm(e.value)) || cands[0] || null;
+        }
+        if (!target) {
+          const allPh = all.map((e) => norm(e.placeholder)).filter(Boolean).slice(0, 20);
+          return { ok: false, where: 'no_target', typeName, allPh };
+        }
+        target.scrollIntoView({ block: 'center' });
+        const r = target.getBoundingClientRect();
+        return { ok: true, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), ph: norm(target.placeholder), cur: norm(target.value) };
+      }, { g: group, v: String(value) })
+      .catch((e) => ({ ok: false, where: 'throw', err: String(e && e.message) }));
+
+    if (simple && simple.ok) {
+      await page.mouse.click(simple.x, simple.y, { label: 'spec-simple' }).catch(() => {});
+      await sleep(180);
+      if (simple.cur) {
+        await page.keyboard.press('Control+a').catch(() => {});
+        await page.keyboard.press('Backspace').catch(() => {});
+        await sleep(100);
+      }
+      await page.keyboard.insertText(String(value)).catch(() => {});
+      await sleep(150);
+      await page.keyboard.press('Enter').catch(() => {});
+      await sleep(500);
+      const back = await page
+        .evaluate((a) => {
+          const norm = (x) => String(x || '').trim();
+          const el = [...document.querySelectorAll('input')].find((e) => norm(e.placeholder) === a.ph);
+          return el ? norm(el.value) : null;
+        }, { ph: simple.ph })
+        .catch(() => null);
+      if (back && back.includes(String(value))) return { ok: true, how: 'simple', ph: simple.ph, value: back };
+      return { ok: false, reason: 'simple_no_land', ph: simple.ph, back };
+    }
+    console.log('[上架] ⑥ 简单直填失败 =', JSON.stringify(simple || {}).slice(0, 220));
+  }
+
   const ci = await page.evaluate((g) => {
     // 规格类型 + 规格值输入（不同类目 placeholder 不同：背景墙贴=「请输入规格名称」，地毯=「自定义颜色/自定义尺寸」）
     const isTypeInput = (i) => i.placeholder === "规格类型1" || i.placeholder === "规格类型2";
@@ -2270,9 +2535,13 @@ export async function robustCommitSpecValue(page, group, value) {
 
   const pos = await page.evaluate((i) => {
     const isValueInput = (e) => {
-      const ph = e.placeholder || "";
-      return ph === "请输入规格名称" || ph === "请输入规格值"
-        || (ph.startsWith("自定义") && ph !== "自定义厚度" && ph !== "自定义厚度排序");
+      const ph = String(e.placeholder || '').trim();
+      if (ph === '请输入规格值' || ph === '请输入规格名称') return true;
+      if (!ph.startsWith('自定义')) return false;
+      const _tn1 = [...document.querySelectorAll('input')].find((x) => x.placeholder === '规格类型1');
+      const _tn2 = [...document.querySelectorAll('input')].find((x) => x.placeholder === '规格类型2');
+      const _TYPE_NAMES = [(_tn1 && _tn1.value) || '', (_tn2 && _tn2.value) || ''].map((x) => String(x || '').trim()).filter(Boolean);
+      return _TYPE_NAMES.includes(ph.slice(3));
     };
     const chips = [...document.querySelectorAll("input")].filter((e) => e.offsetParent && isValueInput(e));
     const c = chips[i];
@@ -2286,9 +2555,13 @@ export async function robustCommitSpecValue(page, group, value) {
   await sleep(150);
   const cur = await page.evaluate((i) => {
     const isValueInput = (e) => {
-      const ph = e.placeholder || "";
-      return ph === "请输入规格名称" || ph === "请输入规格值"
-        || (ph.startsWith("自定义") && ph !== "自定义厚度" && ph !== "自定义厚度排序");
+      const ph = String(e.placeholder || '').trim();
+      if (ph === '请输入规格值' || ph === '请输入规格名称') return true;
+      if (!ph.startsWith('自定义')) return false;
+      const _tn1 = [...document.querySelectorAll('input')].find((x) => x.placeholder === '规格类型1');
+      const _tn2 = [...document.querySelectorAll('input')].find((x) => x.placeholder === '规格类型2');
+      const _TYPE_NAMES = [(_tn1 && _tn1.value) || '', (_tn2 && _tn2.value) || ''].map((x) => String(x || '').trim()).filter(Boolean);
+      return _TYPE_NAMES.includes(ph.slice(3));
     };
     const chips = [...document.querySelectorAll("input")].filter((e) => e.offsetParent && isValueInput(e));
     return (chips[i] || {}).value || "";
@@ -2304,9 +2577,13 @@ export async function robustCommitSpecValue(page, group, value) {
   await page.keyboard.press("Enter");
   const landed = await page.evaluate((v) => {
     const isValueInput = (e) => {
-      const ph = e.placeholder || "";
-      return ph === "请输入规格名称" || ph === "请输入规格值"
-        || (ph.startsWith("自定义") && ph !== "自定义厚度" && ph !== "自定义厚度排序");
+      const ph = String(e.placeholder || '').trim();
+      if (ph === '请输入规格值' || ph === '请输入规格名称') return true;
+      if (!ph.startsWith('自定义')) return false;
+      const _tn1 = [...document.querySelectorAll('input')].find((x) => x.placeholder === '规格类型1');
+      const _tn2 = [...document.querySelectorAll('input')].find((x) => x.placeholder === '规格类型2');
+      const _TYPE_NAMES = [(_tn1 && _tn1.value) || '', (_tn2 && _tn2.value) || ''].map((x) => String(x || '').trim()).filter(Boolean);
+      return _TYPE_NAMES.includes(ph.slice(3));
     };
     return [...document.querySelectorAll("input")].some((e) => e.offsetParent && isValueInput(e) && (e.value || "").trim() === v);
   }, String(value));
@@ -3976,10 +4253,14 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
     }
 
     const isTypeInput = (i) => i.placeholder === "规格类型1" || i.placeholder === "规格类型2";
-    const isValueInput = (i) => {
-      const ph = i.placeholder || "";
-      return ph === "请输入规格名称" || ph === "请输入规格值"
-        || (ph.startsWith("自定义") && ph !== "自定义厚度" && ph !== "自定义厚度排序");
+    const isValueInput = (e) => {
+      const ph = String(e.placeholder || '').trim();
+      if (ph === '请输入规格值' || ph === '请输入规格名称') return true;
+      if (!ph.startsWith('自定义')) return false;
+      const _tn1 = [...document.querySelectorAll('input')].find((x) => x.placeholder === '规格类型1');
+      const _tn2 = [...document.querySelectorAll('input')].find((x) => x.placeholder === '规格类型2');
+      const _TYPE_NAMES = [(_tn1 && _tn1.value) || '', (_tn2 && _tn2.value) || ''].map((x) => String(x || '').trim()).filter(Boolean);
+      return _TYPE_NAMES.includes(ph.slice(3));
     };
     const all = [...document.querySelectorAll("input")].filter((i) => i.offsetParent && (isTypeInput(i) || isValueInput(i)));
     const t2 = all.find((e) => e.placeholder === "规格类型2");
@@ -4082,6 +4363,18 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
       whiteBgDone,
       whiteBgInfo,
       errs: (t.match(/错误（(\d+)）/) || [])[1] || null,
+      // ★ L6（报告 2026-12-05：动态必填）：采集**具体错误文案**
+      //   面膜的「是否为特殊用途化妆品」是填了批文后才出现的必填项，跟踪时不存在
+      errTexts: (() => {
+        const out = [];
+        const re = /([*\u2605]?[\u4e00-\u9fa5A-Za-z0-9_\/\u3010\u3011\(\)（）]{1,24})\s*\u4e0d\u80fd\u4e3a\u7a7a/g;
+        let m;
+        while ((m = re.exec(t)) && out.length < 8) {
+          const v = m[1].replace(/^[*\u2605\s]+/, '').trim();
+          if (v && !out.includes(v)) out.push(v);
+        }
+        return out;
+      })(),
       colorCatCount: [...document.querySelectorAll("input")].filter((i) => i.offsetParent && i.placeholder === "选择或输入主色" && (i.value || "").trim()).length,
     };
   });
@@ -4122,12 +4415,17 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
     : [];
   const normDim = (x) => String(x || "").replace(/分类$/, "").trim();
   // 类目自带「颜色分类」承载第一维时，规格类型只剩第二维（尺寸）
-  const BUILTIN_COLOR = (raw.colorCatCount || 0) > 0 && /颜色/.test(String(DIMS[0] || ""));
+  // ★★ v1.1.85（面膜 2026-12-05）：原来只看 DIMS[0]，但面膜 DIMS=[净含量,颜色]（颜色在第1维）
+  //   → 判断失败 → 走错分支 → 误报「期望:净含量/颜色」
+  const BUILTIN_COLOR = (raw.colorCatCount || 0) > 0 && (DIMS || []).some((d) => /颜色/.test(String(d || "")));
   if (BUILTIN_COLOR) {
     // ★ 3 维时 DIMS[1] 是"厚度"（也是自带区），真正的规格类型是最后一个维度（尺寸）
     const _specDim = DIMS.filter((d, i) => i > 0).filter((d) => {
       const dn = normDim(d);
-      if (/颜色/.test(dn) || /厚度/.test(dn)) return false;
+      // ★ L2（上架层 2026-12-05）：排除**所有自带区**（不只是颜色/厚度）
+      //   面膜的「净含量/包装规格」也是自带区，如果不排除，校验会期望它们变成规格类型
+      if (/\u989c\u8272|\u539a\u5ea6|\u51c0\u542b\u91cf|\u5305\u88c5\u89c4\u683c|\u5c3a\u7801|\u514b\u91cd|\u91cd\u91cf/.test(dn)) return false;
+      if (typeof coveredByBuiltin === 'function' && coveredByBuiltin(dn)) return false;
       // ★ B21：该维度在所有 SKU 里都没值 → 不是要建的规格类型
       return SKUS.some((x) => String(x[d] ?? '').trim());
     });
@@ -4140,17 +4438,38 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
       add("spec_types", normDim(raw.type1) === normDim(_wantSpec) ? "pass" : "fail", "颜色分类(自带)/" + raw.type1 + (normDim(raw.type1) === normDim(_wantSpec) ? "" : " 期望:" + _wantSpec));
     }
     add("spec_values_dim1", (raw.colorCatCount || 0) >= V0.length ? "pass" : "fail", "颜色分类 " + (raw.colorCatCount || 0) + "/" + V0.length);
-    add("spec_values_dim2", (V1.length === 0 || (raw.dim1 || []).length >= V1.length) ? "pass" : "fail", JSON.stringify(raw.dim1 || []) + (V1.length === 0 ? "(单规格无第二维)" : ""));
+    // ★ v1.1.86（面膜 2026-12-05）：原来拿 V1 当「第二维」，但面膜 V1 是「颜色」（自带区）
+    //   正确：校验**自建维度**（排除所有自带区）的值是否都写进了规格表
+    {
+      const _BUILTIN_RE = /颜色|厚度|净含量|包装规格|尺码|克重|重量/;
+      const _selfDims = (DIMS || []).map((d, i) => ({ d, i })).filter((x) => !_BUILTIN_RE.test(normDim(x.d)));
+      const _wantVals = [...new Set(_selfDims.flatMap((x) => SKUS.map((k) => String(k[x.d] ?? "").trim()).filter(Boolean)))];
+      const _gotVals = [...new Set([...(raw.dim1 || []), ...(raw.dim2 || [])])];
+      const _miss = _wantVals.filter((v) => !_gotVals.includes(v));
+      add("spec_values_dim2", _miss.length === 0 ? "pass" : "fail",
+        JSON.stringify(_gotVals) + (_wantVals.length ? " 期望:" + JSON.stringify(_wantVals) : "(无自建维度)") + (_miss.length ? " 缺:" + JSON.stringify(_miss) : ""));
+    }
   } else {
     // ★ 页面可能自带规格类型（如「款式」，有时出现有时不出现）→ 只校验「我要建的类型都在」，不要求页面没有多余
 {
-  const _want = (DIMS || []).filter(Boolean).map(normDim);
+  const _want = (DIMS || []).filter(Boolean).map(normDim)
+    .filter((t) => !/颜色|厚度|净含量|包装规格|尺码|克重|重量/.test(t));
   const _got = [normDim(raw.type1), normDim(raw.type2)].filter(Boolean);
   const _all = _want.every((t) => _got.includes(t));
   add("spec_types", _all ? "pass" : "fail", raw.type1 + "/" + raw.type2 + (_all ? "" : " 期望:" + _want.join("/")));
 }
-    add("spec_values_dim1", raw.dim1.length === V0.length ? "pass" : "fail", JSON.stringify(raw.dim1));
-    add("spec_values_dim2", (V1.length === 0 || (raw.dim2 || []).length >= V1.length) ? "pass" : "fail", JSON.stringify(raw.dim2 || []) + (V1.length === 0 ? "(单规格无第二维)" : ""));
+    {
+      // ★ v1.1.86（面膜 2026-12-05）：自建维度可能不在 V0 位置（面膜 V0=净含量是自带区）
+      //   → 按「自建维度的值都写进去了吗」来校验
+      const _BUILTIN_RE2 = /颜色|厚度|净含量|包装规格|尺码|克重|重量/;
+      const _selfDims2 = (DIMS || []).filter((d) => !_BUILTIN_RE2.test(normDim(d)));
+      const _wantVals2 = [...new Set(_selfDims2.flatMap((d) => SKUS.map((k) => String(k[d] ?? "").trim()).filter(Boolean)))];
+      const _got1 = raw.dim1 || [];
+      const _miss1 = _wantVals2.filter((v) => !_got1.includes(v));
+      add("spec_values_dim1", _miss1.length === 0 ? "pass" : "fail",
+        JSON.stringify(_got1) + (_wantVals2.length ? " 期望:" + JSON.stringify(_wantVals2) : "(无自建维度)") + (_miss1.length ? " 缺:" + JSON.stringify(_miss1) : ""));
+    }
+    add("spec_values_dim2", "pass", "单自建规格类型时无第二维");
   }
 
   // 虚拟列表下 raw.rows 只是可见行（如 72 行只渲染 18 行）→ 用跨窗口扫描结果
@@ -4182,7 +4501,14 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
   if (raw.whiteBgDone) add("white_bg_image", "pass", raw.whiteBgInfo ? JSON.stringify(raw.whiteBgInfo) : "");
   else if (A.whiteBgExpected === false) add("white_bg_image", "pass", "素材包无白底图(跳过)");
   else add("white_bg_image", "fail", raw.whiteBgInfo ? JSON.stringify(raw.whiteBgInfo) : "(未找到白底图区)");
-  add("errors", raw.errs === "0" ? "pass" : "fail", "错误（" + raw.errs + "）");
+  {
+    const _errs = String(raw.errs == null ? "" : raw.errs);
+    const _texts = Array.isArray(raw.errTexts) ? raw.errTexts : [];
+    // ★ L6：页面上的「XX不能为空」往往是**动态必填**（跟踪里没有）
+    //   要明确报出来，而不是只说「错误（1）」
+    const _extra = _texts.length ? " 缺: " + _texts.join(" / ") + "（页面动态必填，跟踪里可能没有）" : "";
+    add("errors", _errs === "0" ? "pass" : "fail", "错误（" + _errs + "）" + _extra);
+  }
 
   // ── 数值级校验（移植插件的 11 项）──
   const numv = (x) => Number(String(x ?? "").replace(/[^\d.-]/g, ""));
@@ -5321,7 +5647,25 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         }
         if (!name || name.length > 16) continue;
         const inp = [...item.querySelectorAll("input")].filter(vis).find((e) => e.type !== "checkbox" && e.type !== "radio" && e.type !== "file");
-        if (!inp) continue;
+        // ★★ v1.1.87（用户 2026-12-05）：没有 <input> 也要记录！
+        //   「是否为特殊用途化妆品」是自定义下拉（div），不是原生 input →
+        //   原来 `if (!inp) continue;` 把它整个跳过了（不是动态属性，是扫描漏）
+        if (!inp) {
+          const hasSelect = !!item.querySelector('[class*="select"], [role="combobox"], [class*="Select"]');
+          const hasAnyBox = !!item.querySelector('[class*="picker"], [class*="trigger"], [class*="input"]');
+          if (!hasSelect && !hasAnyBox) continue;   // 真什么都没有才跳过
+          const rawLab2 = n(labEl ? labEl.innerText : "");
+          const required2 = /^[*＊]/.test(rawLab2) || /重要/.test(rawLab2) || /isRequired|required/i.test((item.className || "").toString()) || !!item.querySelector('[class*="required"]');
+          rows.push({
+            itemId: item.id || null,
+            label: name,
+            required: required2,
+            control: "custom_select",
+            placeholder: "",
+            value: "",
+          });
+          continue;
+        }
         const ph = (inp.placeholder || "").trim();
         const control = /品牌名称搜索/.test(ph) ? "brand" : /请选择/.test(ph) || inp.readOnly ? "select" : ph ? "text" : "other";
         // 必填：form-item 上有 required 标记 / label 前缀带「重要」

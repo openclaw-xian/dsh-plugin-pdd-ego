@@ -462,7 +462,11 @@ def parse(path):
                 _raw = str(vals[_ci]).strip()
                 # ★ L7（上架层报告 2026-12-05）：自带区的数值框**只收数字**
                 #   用户不可能知道要填「10」而不是「10片/盒」→ 这里自动抽数字
-                _num = _re_num(_raw)
+                # ★★ v1.1.84：**只对数值型自带区**抽数字！
+                #   不能对所有自带区都抽：「4-丁基间苯二酚」→4、
+                #   「国妆网备字2026001234」→2026001234 都会被抽坏
+                _NUMERIC_ZONES = ('净含量', '包装规格', '厚度', '尺码', '克重', '重量', '尺寸', '规格', '数量')
+                _num = _re_num(_raw) if any(z in str(_nm) for z in _NUMERIC_ZONES) else None
                 _builtin_vals[_nm] = _num if _num is not None else _raw
 
 

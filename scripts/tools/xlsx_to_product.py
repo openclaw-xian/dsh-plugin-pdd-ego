@@ -185,10 +185,20 @@ def main():
             k: v for k, v in s.items()
             if k not in _RESERVED and v not in (None, '')
         }
+        # ★ v1.1.84：安全取下标（自带区包的第二维度值可能为空 → index('') 会抛 ValueError）
+        def _idx(lst, val):
+            v = str(val if val is not None else '').strip()
+            if not v:
+                return 0
+            try:
+                return lst.index(v)
+            except ValueError:
+                return 0
+
         rows.append({
             **_extra,
-            'i0': v0.index(str(s.get(dims[0], ''))),
-            'i1': (v1.index(str(s.get(dims[1] if len(dims) > 1 else '', ''))) if len(dims) > 1 else 0),
+            'i0': _idx(v0, s.get(dims[0], '')),
+            'i1': _idx(v1, s.get(dims[1], '')) if len(dims) > 1 else 0,
             'stock': s.get('stock') or 9999,
             'group_price': s.get('group_price'),
             'single_price': s.get('single_price'),

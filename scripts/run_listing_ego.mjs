@@ -9,7 +9,7 @@ import {
   log, sleep, connectShop, dismissOverlays, detectCategoryPage, openManualCategoryPicker, searchCategory,
   gotoUrl, clickText,
   goNextToForm, uploadMainImages, waitMainUploads, waitCategoryPickerReady, fillTitle, uploadZoneFast, readDetailZone, fillBrand,
-  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, ensureSpecTable, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
+  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, ensureSpecTable, fillPageOnlyRequired, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
   uploadMissingPreviews, countPreviewCells, setRefPrice, validateForm, readImageCounters, uploadVideo, uploadWhiteBg,
   packagingLabelState, mainImagesState, clearZone, readAllSkuRows, makeStickyMapRow, getScrollMeta,
   checkDuplicate, validateSpecValues, repairSpecMatrix, cleanExtraDetails, openPublishPage, pathSuffixMatch,
@@ -333,8 +333,12 @@ const dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, { tim
   // ★ L1（上架层报告 2026-12-05）：这些是已知的纯文本属性（直接填，不开下拉）
 //   但更通用的做法在下面：下拉候选失败后自动回退文本直填（型号/生产日期/批准文号等）
 const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期", "化妆品批准文号", "货号", "商品货号"]);
+  // ★★ L4 修正：生产日期必须进 direct，才能被 DATE_KEYS 分流到 fillDateAttrs
+  //   （上一版把它从 DIRECT 删了，结果又回到下拉开路 → got:null）
+  DIRECT.add("生产日期");
   // ★ L4（上架层报告 2026-12-05）：日期类属性走日历（readOnly + 选择时间）
-  const DATE_KEYS = /(生产日期|保质期|上市日期|到期|有效期|制造日期|批准日期)/;
+  // ★ L4 修正：保质期是**文本**（天数），不是日历属性 → 从日期组移除
+  const DATE_KEYS = /(生产日期|上市日期|制造日期|批准日期|到期日期)/;
   const drop = {};
   const direct = {};
   for (const [k, arr] of Object.entries(P.attributes || {})) (DIRECT.has(k) ? direct : drop)[k] = arr;
@@ -444,6 +448,7 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
     }
   }
 
+
   const builtin = await fillCatalogBuiltinZones(page, DIM_HAVE, DIM_HAVE_VALS, P.attributes || {}, CFG.builtinDecisions || {}, {
     checkboxValue: CFG.builtinCheckboxValue || "auto",   // 默认填值（填了平台会自动勾上）
   }).catch((e) => ({ err: String(e.message).slice(0, 90) }));
@@ -513,6 +518,7 @@ let spec = { ok: true, skipped: true };
 if (SPEC_DIMS.length > 0) {
 spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, SPEC_VALS, { expectRows: SPEC_EXPECT }).then((r) => { if (!r || !r.ok) throw new Error("spec_table_not_ok:" + JSON.stringify(r && r.reason || "")); return r; }));
   console.log("[上架]", stamp(), "⑥ 规格表 ok =", spec.ok, "| matrix =", JSON.stringify(spec.matrix), "| rounds =", spec.rounds);
+  if (spec.logLines) console.log("[上架]", stamp(), "⑥ 规格值写入 =", JSON.stringify(spec.logLines).slice(0, 900));
       await shot("⑥ 规格表");
   if (!spec.ok) throw new Error("spec_table_failed");
 } else {
@@ -672,6 +678,21 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
   }
 
   // ⑩ 终校验
+  // ★★ v1.1.88（用户 2026-12-05）：补填「页面有、素材包没有」的必填下拉
+  //   （面膜「是否为特殊用途化妆品」——跟踪时不存在，发品页才出现）
+  //   放在 validateForm 之前：此时所有分区都已渲染，读到的是最终状态
+  {
+    const _req = await fillPageOnlyRequired(page, {
+      skipLabels: ["化妆品批准文号"],
+    }).catch(() => []);
+    const _refilled = (_req || []).filter((x) => x && x.ok);
+    if (_refilled.length) {
+      console.log("[上架]", stamp(), "⑤ 补填页面必填 =", JSON.stringify(_refilled).slice(0, 400));
+    } else {
+      console.log("[上架]", stamp(), "⑤ 补填页面必填 = (无新增必填项)");
+    }
+  }
+
   const vf = await validateForm(page, { ...P, main_images: D.main_images || [], detail_images: D.detail_images || [], _assets: { whiteBgExpected: !!ASSETS.whiteBg, videoExpected: !!ASSETS.video } });
   console.log("[上架]", stamp(), "⑩ validateForm allPass =", vf.allPass, "| anyFail =", vf.anyFail);
   await shot("⑩ 终校验");
