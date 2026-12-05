@@ -2086,7 +2086,10 @@ export async function readSpecGroups(page) {
     const isTypeInput = (i) => i.placeholder === "规格类型1" || i.placeholder === "规格类型2";
     const isValueInput = (i) => {
       const ph = i.placeholder || "";
-      return ph === "请输入规格名称" || ph === "请输入规格值" || (ph.startsWith("自定义") && ph !== "自定义厚度" && ph !== "自定义厚度排序");
+      // ★ L2（上架层报告 2026-12-05）：排除**自带区的自定义框**（自定义净含量/包装规格/厚度…）
+  //   否则颜色值会被写进「自定义净含量」→ 平台弹「必须是数字」、SKU 表 0 行
+  const _BUILTIN_SELF = /^(\u81ea\u5b9a\u4e49\u51c0\u542b\u91cf|\u81ea\u5b9a\u4e49\u5305\u88c5\u89c4\u683c|\u81ea\u5b9a\u4e49\u539a\u5ea6|\u81ea\u5b9a\u4e49\u539a\u5ea6\u6392\u5e8f|\u81ea\u5b9a\u4e49\u514b\u91cd|\u81ea\u5b9a\u4e49\u91cd\u91cf|\u81ea\u5b9a\u4e49\u5c3a\u7801|\u81ea\u5b9a\u4e49\u989c\u8272|\u81ea\u5b9a\u4e49\u5143)/;
+  return ph === "请输入规格名称" || ph === "请输入规格值" || (ph.startsWith("自定义") && !_BUILTIN_SELF.test(ph));
     };
     const all = [...document.querySelectorAll("input")].filter((i) => i.offsetParent && (isTypeInput(i) || isValueInput(i)));
     const t1 = all.find((e) => e.placeholder === "规格类型1");
@@ -2154,7 +2157,10 @@ export async function robustCommitSpecValue(page, group, value) {
     const isTypeInput = (i) => i.placeholder === "规格类型1" || i.placeholder === "规格类型2";
     const isValueInput = (i) => {
       const ph = i.placeholder || "";
-      return ph === "请输入规格名称" || ph === "请输入规格值" || (ph.startsWith("自定义") && ph !== "自定义厚度" && ph !== "自定义厚度排序");
+      // ★ L2（上架层报告 2026-12-05）：排除**自带区的自定义框**（自定义净含量/包装规格/厚度…）
+  //   否则颜色值会被写进「自定义净含量」→ 平台弹「必须是数字」、SKU 表 0 行
+  const _BUILTIN_SELF = /^(\u81ea\u5b9a\u4e49\u51c0\u542b\u91cf|\u81ea\u5b9a\u4e49\u5305\u88c5\u89c4\u683c|\u81ea\u5b9a\u4e49\u539a\u5ea6|\u81ea\u5b9a\u4e49\u539a\u5ea6\u6392\u5e8f|\u81ea\u5b9a\u4e49\u514b\u91cd|\u81ea\u5b9a\u4e49\u91cd\u91cf|\u81ea\u5b9a\u4e49\u5c3a\u7801|\u81ea\u5b9a\u4e49\u989c\u8272|\u81ea\u5b9a\u4e49\u5143)/;
+  return ph === "请输入规格名称" || ph === "请输入规格值" || (ph.startsWith("自定义") && !_BUILTIN_SELF.test(ph));
     };
     const all = [...document.querySelectorAll("input")].filter((i) => i.offsetParent && (isTypeInput(i) || isValueInput(i)));
     const t2 = all.find((e) => e.placeholder === "规格类型2");
@@ -2267,7 +2273,7 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
       if (!block) return { ok: false, zones: [] };
       // ★ 4.3（跨类目报告 2026-12-04）：服装类的「尺码模板下拉（通用/中国码/欧码…）」
       //   也是短标签，但它们是**模板下拉项/分组 tab**，不是自带区 → 要排除
-      const SKIP = /商品规格|请依据|请选择|请输入|添加|定制规格|删除|排序|上移|下移|左移|右移|置顶|上传|展开|收起|自定义|全部|批量|搜索|规格类型|本地上传|图片空间|模板|^通用$|^中国码$|^欧码$|^英码$|^德码$|^美码$|^均码$|^日本码$|^韩国码$/;
+      const SKIP = /商品规格|请依据|请选择|请输入|添加|定制规格|删除|排序|上移|下移|左移|右移|置顶|上传|展开|收起|自定义|全部|批量|搜索|规格类型|本地上传|图片空间|模板|全屏编辑|已启用|库存扣减方式|^元$|满\d+件|批量设置|^折$|^件$|^通用$|^中国码$|^欧码$|^英码$|^德码$|^美码$|^均码$|^日本码$|^韩国码$/;
       const zones = [];
       const seen = new Set();
       const ignored = [];
@@ -5206,7 +5212,11 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
       //   每个属性行是 [data-testid="beast-core-form-item"][id^="basic.propertys._"]，
       //   label 和 input 在**同一个 form-item** 里 → 天然一一对应，不需要坐标几何配对
       //   （坐标法会把「清洁方式」配到右列「底部材质」的 input，导致读到别人的选项）
-      const formItems = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis);
+      // ★ L6（上架层报告 2026-12-05）：只扫可见会**漏掉条件必填**（如「是否为特殊用途化妆品」需先选其他属性才出现）
+      //   → 可见项正常扫，隐藏项也扫一遍并标 hidden:true（供后续二次补捐）
+      const _allItems = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')];
+      const formItems = _allItems.filter(vis);
+      const hiddenItems = _allItems.filter((e) => !vis(e));
       const rows = [];
       for (const item of formItems) {
         const labEl = item.querySelector("label");
@@ -5225,6 +5235,32 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         const rawLab = n(labEl ? labEl.innerText : "");
         const required = /^[*＊]/.test(rawLab) || /重要/.test(rawLab) || /isRequired|required/i.test((item.className || "").toString()) || !!item.querySelector('[class*="required" i]');
         rows.push({ itemId: item.id || null, label: name, required, control, placeholder: ph.slice(0, 24), value: (inp.value || "").slice(0, 30) });
+      }
+      // ★ L6：补扫隐藏的属性行（条件必填往往先隐藏）
+      for (const item of hiddenItems) {
+        try {
+          const labEl = item.querySelector('label');
+          let name = n(labEl ? labEl.innerText : '').replace(/^[*＊]/, '').replace(/^重要\s*/, '').trim();
+          if (!name) {
+            const first = [...item.querySelectorAll('*')].find((e) => !e.children.length && n(e.textContent) && n(e.textContent).length <= 14);
+            name = first ? n(first.textContent).replace(/^[*＊]/, '').replace(/^重要\s*/, '').trim() : '';
+          }
+          if (!name || name.length > 16) continue;
+          if (rows.some((r) => r.label === name)) continue;
+          const inp = [...item.querySelectorAll('input')].find((e) => e.type !== 'checkbox' && e.type !== 'radio' && e.type !== 'file');
+          const ph = ((inp && inp.placeholder) || '').trim();
+          const rawLab = n(labEl ? labEl.innerText : '');
+          const required = /^[*＊]/.test(rawLab) || /重要/.test(rawLab) || /isRequired|required/i.test((item.className || '').toString());
+          rows.push({
+            itemId: item.id || null,
+            label: name,
+            required,
+            control: /\u8bf7\u9009\u62e9/.test(ph) || (inp && inp.readOnly) ? 'select' : ph ? 'text' : 'other',
+            placeholder: ph.slice(0, 24),
+            value: '',
+            hidden: true,
+          });
+        } catch (e) {}
       }
 
       const notes = [];

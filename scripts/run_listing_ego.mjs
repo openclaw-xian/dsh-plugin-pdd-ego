@@ -330,11 +330,29 @@ const dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, { tim
   }
   console.log("[上架]", stamp(), "⑤ 品牌 =", JSON.stringify(br));
 
-  const DIRECT = new Set(["厚度", "平方克重", "重量"]);
+  // ★ L1（上架层报告 2026-12-05）：这些是已知的纯文本属性（直接填，不开下拉）
+//   但更通用的做法在下面：下拉候选失败后自动回退文本直填（型号/生产日期/批准文号等）
+const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "生产日期", "保质期", "化妆品批准文号", "货号", "商品货号"]);
   const drop = {};
   const direct = {};
   for (const [k, arr] of Object.entries(P.attributes || {})) (DIRECT.has(k) ? direct : drop)[k] = arr;
   const ar = await applyAttributesByCandidates(page, drop);
+  // ★ L1：下拉候选失败的（可能是文本控件被当成下拉）→ 自动回退文本直填
+  try {
+    const _failed = [...new Set([
+      ...((ar && ar.missing) || []).map((x) => (typeof x === 'string' ? x : x && x.label)),
+      ...((ar && ar.failed) || []).map((x) => (typeof x === 'string' ? x : x && x.label)),
+    ].filter(Boolean))];
+    if (_failed.length) {
+      const _retry = _failed
+        .map((label) => ({ label, value: String(((drop || {})[label] || [])[0] || '') }))
+        .filter((x) => x.value);
+      if (_retry.length) {
+        const _df2 = await fillDirectAttrs(page, _retry).catch(() => null);
+        console.log('[上架]', stamp(), '⑤ 文本属性回填 =', JSON.stringify(_df2 || {}).slice(0, 260));
+      }
+    }
+  } catch (e) {}
   console.log("[上架]", stamp(), "⑤ 下拉属性 =", JSON.stringify({ ok: ar.ok, needReview: ar.needReview.map((x) => x.label) }));
   const df = await fillDirectAttrs(page, Object.entries(direct).map(([label, arr]) => ({ label, value: String((arr && arr[0]) || "") })));
   // ⑤b 品牌复核（属性下拉的打开/关闭可能误点改掉品牌，实测会被改成别的品牌）
