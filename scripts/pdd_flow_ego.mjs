@@ -1435,6 +1435,99 @@ export async function fillDirectAttrs(page, pairs) {
   }, pairs);
 }
 
+
+/**
+ * ★ L4（上架层报告 2026-12-05）：日期选择器
+ *   现象：生产日期是 readOnly 输入框（placeholder=选择时间），点开弹日历，当下拉填必失败
+ *   作法：真实鼠标点开 → 找日历弹层 → 点目标日期（默认当天）→ 回读
+ *   参数：pairs = [{label, value:'2026-12-05' 或 'today' 或 '-'}]
+ */
+export async function fillDateAttrs(page, pairs) {
+  const out = [];
+  for (const { label, value } of pairs || []) {
+    const want = !value || value === '-' ? '' : String(value);
+    let done = null;
+    // 1) 定位该属性行的日期框并点开
+    const pos = await page
+      .evaluate((lab) => {
+        const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis);
+        for (const n of nodes) {
+          if (norm(n.querySelector('label')?.innerText || '').replace(/^\u91cd\u8981/, '') !== lab) continue;
+          const inp = [...n.querySelectorAll('input')].find((e) => vis(e) && (e.readOnly || /\u9009\u62e9\u65f6\u95f4|\u9009\u62e9\u65e5\u671f/.test(e.placeholder || '')));
+          if (!inp) continue;
+          inp.scrollIntoView({ block: 'center' });
+          const r = inp.getBoundingClientRect();
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+        }
+        return null;
+      }, label)
+      .catch(() => null);
+    if (!pos) {
+      out.push({ label, value: null, how: 'date_input_not_found' });
+      continue;
+    }
+    await page.mouse.click(pos.x, pos.y, { label: 'date-open ' + label }).catch(() => {});
+    await sleep(700);
+    // 2) 日历弹层：优先「今天」，否则点目标日
+    const picked = await page
+      .evaluate((w) => {
+        const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const day = String(w || '').match(/(\d{1,2})$/);
+        const wantDay = day ? Number(day[1]) : null;
+        // 「今天」按钮
+        const today = [...document.querySelectorAll('button,span,div,a')].filter(
+          (e) => vis(e) && !e.children.length && /^(\u4eca\u5929|\u5f53\u5929)$/.test(norm(e.textContent)),
+        )[0];
+        if (today) {
+          today.click();
+          return 'today';
+        }
+        if (wantDay) {
+          const cells = [...document.querySelectorAll('td,div,span')].filter(
+            (e) => vis(e) && !e.children.length && norm(e.textContent) === String(wantDay) && !/\u4e0a\u6708|\u4e0b\u6708/.test((e.className || '').toString()),
+          );
+          if (cells.length) {
+            cells[0].click();
+            return 'day:' + wantDay;
+          }
+        }
+        return null;
+      }, want)
+      .catch(() => null);
+    await sleep(600);
+    // 3) 可能还有「确认」
+    await page
+      .evaluate(() => {
+        const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const ok = [...document.querySelectorAll('button')].filter((e) => vis(e) && /^(\u786e\u5b9a|\u786e\u8ba4|OK)$/.test(norm(e.textContent)));
+        if (ok.length) ok[ok.length - 1].click();
+      })
+      .catch(() => {});
+    await sleep(500);
+    // 4) 回读
+    const back = await page
+      .evaluate((lab) => {
+        const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis);
+        for (const n of nodes) {
+          if (norm(n.querySelector('label')?.innerText || '').replace(/^\u91cd\u8981/, '') !== lab) continue;
+          const inp = [...n.querySelectorAll('input')].find((e) => vis(e));
+          return inp ? String(inp.value || '') : null;
+        }
+        return null;
+      }, label)
+      .catch(() => null);
+    done = back;
+    out.push({ label, value: done, how: done ? 'date:' + picked : 'date_failed:' + picked });
+  }
+  return out;
+}
+
 /** 打开发布页（直接访问 → 列表入口兜底 → 已进表单识别） */
 export async function openPublishPage(task, page, { timeoutMs = 60000 } = {}) {
   const readyCheck = async (pg) =>

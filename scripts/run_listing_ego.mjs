@@ -9,7 +9,7 @@ import {
   log, sleep, connectShop, dismissOverlays, detectCategoryPage, openManualCategoryPicker, searchCategory,
   gotoUrl, clickText,
   goNextToForm, uploadMainImages, waitMainUploads, waitCategoryPickerReady, fillTitle, uploadZoneFast, readDetailZone, fillBrand,
-  applyAttributesByCandidates, fillDirectAttrs, ensureSpecTable, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
+  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, ensureSpecTable, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
   uploadMissingPreviews, countPreviewCells, setRefPrice, validateForm, readImageCounters, uploadVideo, uploadWhiteBg,
   packagingLabelState, mainImagesState, clearZone, readAllSkuRows, makeStickyMapRow, getScrollMeta,
   checkDuplicate, validateSpecValues, repairSpecMatrix, cleanExtraDetails, openPublishPage, pathSuffixMatch,
@@ -332,7 +332,9 @@ const dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, { tim
 
   // ★ L1（上架层报告 2026-12-05）：这些是已知的纯文本属性（直接填，不开下拉）
 //   但更通用的做法在下面：下拉候选失败后自动回退文本直填（型号/生产日期/批准文号等）
-const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "生产日期", "保质期", "化妆品批准文号", "货号", "商品货号"]);
+const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期", "化妆品批准文号", "货号", "商品货号"]);
+  // ★ L4（上架层报告 2026-12-05）：日期类属性走日历（readOnly + 选择时间）
+  const DATE_KEYS = /(生产日期|保质期|上市日期|到期|有效期|制造日期|批准日期)/;
   const drop = {};
   const direct = {};
   for (const [k, arr] of Object.entries(P.attributes || {})) (DIRECT.has(k) ? direct : drop)[k] = arr;
@@ -354,7 +356,16 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "生产日
     }
   } catch (e) {}
   console.log("[上架]", stamp(), "⑤ 下拉属性 =", JSON.stringify({ ok: ar.ok, needReview: ar.needReview.map((x) => x.label) }));
-  const df = await fillDirectAttrs(page, Object.entries(direct).map(([label, arr]) => ({ label, value: String((arr && arr[0]) || "") })));
+  const _directPairs = Object.entries(direct).map(([label, arr]) => ({ label, value: String((arr && arr[0]) || "") }));
+  // ★ L4：日期类单独走日历
+  const _datePairs = [];
+  const _textPairs = [];
+  for (const p of _directPairs) (DATE_KEYS.test(p.label) ? _datePairs : _textPairs).push(p);
+  const df = await fillDirectAttrs(page, _textPairs);
+  if (_datePairs.length) {
+    const _ddate = await fillDateAttrs(page, _datePairs).catch(() => null);
+    console.log('[上架]', stamp(), '\u2464 日期属性 =', JSON.stringify(_ddate || {}).slice(0, 260));
+  }
   // ⑤b 品牌复核（属性下拉的打开/关闭可能误点改掉品牌，实测会被改成别的品牌）
   {
     const bv = await page

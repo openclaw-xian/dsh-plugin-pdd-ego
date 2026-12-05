@@ -52,6 +52,16 @@ BLOCKING_PREFIXES = (
 )
 
 
+
+def _re_num(text):
+    """★ L7：从「10片/盒」「2盒」「10g」里取数字；取不到就返回 None。"""
+    import re as _re
+    m = _re.search(r"(\d+(?:\.\d+)?)", str(text or ""))
+    if not m:
+        return None
+    v = m.group(1)
+    return v[:-2] if v.endswith(".0") else v
+
 def _load_tool_config() -> dict:
     """读取同目录 config.json；缺失、带 BOM 或损坏时退回空配置。"""
     try:
@@ -449,7 +459,11 @@ def parse(path):
                     _nm = _k2
                     break
             if _nm and str(vals[_ci]).strip():
-                _builtin_vals[_nm] = str(vals[_ci]).strip()
+                _raw = str(vals[_ci]).strip()
+                # ★ L7（上架层报告 2026-12-05）：自带区的数值框**只收数字**
+                #   用户不可能知道要填「10」而不是「10片/盒」→ 这里自动抽数字
+                _num = _re_num(_raw)
+                _builtin_vals[_nm] = _num if _num is not None else _raw
 
 
         if any(dims.values()) or _builtin_vals:
