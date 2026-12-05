@@ -2430,8 +2430,11 @@ export async function clickAddSpecType(page, { expectN = null, timeoutMs = 12000
 // ─────────────────────────── ⑥ 规格表 ───────────────────────────
 
 /** 读规格分组：返回 {type1,type2,groups:[[...],[...]], rows} */
-export async function readSpecGroups(page) {
-  return page.evaluate(() => {
+export async function readSpecGroups(page, dimNames) {
+  // ★★ R1（回归 2026-12-05）：2 维时 type2 的值可能尚未回读 → 只剩 type1
+  //   →「自定义颜色」被判成非规格值 → 第 2 组为空 → 行数不对
+  //   → **传入的 dimNames 优先**，页面回读只作兜底
+  return page.evaluate((wantDims) => {
     // ★★ L2 正解（审阅者 2026-12-05 修复说明）：规格值输入框 = **当前规格类型名**对应的那个输入框
     //   自定义颜色 → 颜色 ∈ 类型名 → 是✅   自定义净含量 → 净含量 ∉ 类型名 → 否✅
     //   不再维护黑名单（黑名单会把「自定义颜色」也排除，导致颜色填不进去）
@@ -2439,7 +2442,8 @@ export async function readSpecGroups(page) {
     const allInputs = [...document.querySelectorAll("input")].filter((i) => i.offsetParent);
     const t1 = allInputs.find((e) => e.placeholder === "规格类型1");
     const t2 = allInputs.find((e) => e.placeholder === "规格类型2");
-    const typeNames = [(t1 && t1.value) || "", (t2 && t2.value) || ""].map((x) => String(x || "").trim()).filter(Boolean);
+    const _pageNames = [(t1 && t1.value) || "", (t2 && t2.value) || ""].map((x) => String(x || "").trim()).filter(Boolean);
+    const typeNames = Array.isArray(wantDims) && wantDims.length ? wantDims.map((x) => String(x || "").trim()).filter(Boolean) : _pageNames;
     const isValueInput = (i) => {
       const ph = String(i.placeholder || "").trim();
       if (ph === "请输入规格值" || ph === "请输入规格名称") return true;
@@ -2465,7 +2469,7 @@ export async function readSpecGroups(page) {
       groups: [g1, g2],
       rows: [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent).length,
     };
-  });
+  }, Array.isArray(dimNames) ? dimNames : null);
 }
 
 /** 删除一个规格值（chip 即 input.value；Ctrl+A / Backspace / Tab） */
@@ -3107,14 +3111,14 @@ export async function ensureSpecTable(page, dimNames, dimValues, { maxRound = 3,
         if (await hasType(i)) break;
       }
       const want = String(dimNames[i]);
-      const cur = await readSpecGroups(page);
+      const cur = await readSpecGroups(page, dimNames);
       const now = i === 0 ? cur.type1 : cur.type2;
       if (now !== want) {
         const r = await setSpecType(page, i, want).catch((e) => ({ ok: false, err: String(e.message).slice(0, 80) }));
         log("⑥ 规格类型" + (i + 1) + " 设为 " + want + " =", JSON.stringify(r).slice(0, 120));
         for (let k = 0; k < 3; k++) {
           await sleep(800);
-          const chk = await readSpecGroups(page);
+          const chk = await readSpecGroups(page, dimNames);
           const v = i === 0 ? chk.type1 : chk.type2;
           if (v === want) break;
         }
@@ -3124,7 +3128,7 @@ export async function ensureSpecTable(page, dimNames, dimValues, { maxRound = 3,
 
   // ★ 值：多删少补，然后跨窗口校验组合数
   for (let round = 1; round <= maxRound; round++) {
-    const st = await readSpecGroups(page);
+    const st = await readSpecGroups(page, dimNames);
     // 清理多余
     for (let g = 0; g < 2; g++) {
       const want = (dimValues[g] || []).map(String);
@@ -3139,7 +3143,7 @@ export async function ensureSpecTable(page, dimNames, dimValues, { maxRound = 3,
     for (let g = 0; g < 2; g++) {
       const want = (dimValues[g] || []).map(String);
       for (const v of want) {
-        const now = await readSpecGroups(page);
+        const now = await readSpecGroups(page, dimNames);
         if ((now.groups[g] || []).includes(v)) continue;
         const r = await robustCommitSpecValue(page, g + 1, v).catch(() => ({ ok: false }));
         logLines.push({ round, action: "add", dim: g + 1, value: v, r });
@@ -3147,7 +3151,7 @@ export async function ensureSpecTable(page, dimNames, dimValues, { maxRound = 3,
     }
     await commitSpecTail(page).catch(() => {});
     await sleep(600);
-    const fin = await readSpecGroups(page);
+    const fin = await readSpecGroups(page, dimNames);
     const domRows = fin.rows;
     const cnt = domRows >= expect ? { count: domRows } : await countMatrixKeys(page, dimNames, dimValues).catch(() => ({ count: domRows }));
     if (cnt.count === expect) {
@@ -3163,7 +3167,7 @@ export async function ensureSpecTable(page, dimNames, dimValues, { maxRound = 3,
 
   // 走到这里仍不齐 → 用插件同款「真凶维度值删值重提交」自愈
   const rep = await repairSpecMatrix(page, dimNames, dimValues).catch((e) => ({ ok: false, reason: String(e.message).slice(0, 120) }));
-  const fin = await readSpecGroups(page);
+  const fin = await readSpecGroups(page, dimNames);
   const cnt2 = await countMatrixKeys(page, dimNames, dimValues).catch(() => ({ count: fin.rows }));
   return {
     ok: rep.ok === true || cnt2.count === expect,
