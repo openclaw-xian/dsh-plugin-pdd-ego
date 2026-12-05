@@ -698,7 +698,7 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
 
   // ⑩ 终校验
 
-  const vf = await validateForm(page, { ...P, main_images: D.main_images || [], detail_images: D.detail_images || [], _assets: { whiteBgExpected: !!ASSETS.whiteBg, videoExpected: !!ASSETS.video } });
+  const vf = await validateForm(page, { ...P, main_images: D.main_images || [], detail_images: D.detail_images || [], _assets: { whiteBgExpected: !!ASSETS.whiteBg, videoExpected: !!ASSETS.video } }, { builtDims: SPEC_DIMS });
   console.log("[上架]", stamp(), "⑩ validateForm allPass =", vf.allPass, "| anyFail =", vf.anyFail);
   await shot("⑩ 终校验");
   for (const c of vf.checks) console.log("     [" + (c.status === "pass" ? "pass" : "FAIL") + "] " + c.name + ": " + String(c.value).slice(0, 64));

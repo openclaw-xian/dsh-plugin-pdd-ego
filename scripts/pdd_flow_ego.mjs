@@ -4360,7 +4360,7 @@ export async function setRefPrice(page, val) {
   return { ok: back === String(val), value: back };
 }
 
-export async function validateForm(page, P) {
+export async function validateForm(page, P, { builtDims } = {}) {
   // ── 先跨滚动窗口读全表（虚拟列表必须这样读，否则只有可见行）──
   const DIMS0 = P.dimensions || [];
   const SKUS0 = P.skus || [];
@@ -4619,13 +4619,29 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
     {
       // ★ v1.1.86（面膜 2026-12-05）：自建维度可能不在 V0 位置（面膜 V0=净含量是自带区）
       //   → 按「自建维度的值都写进去了吗」来校验
+      // ★★ v1.1.96（审阅者 1.1.95 复验）：**用 ⑥ 实际建出的维度**，不能按名字猜
+      //   手机壳/四件套的「颜色」是**实际建的规格类型**（5d probe=[]，无自带区）
+      //   但名字命中 /颜色/ 被当成自带区排除 → 期望值错 → 误报
       const _BUILTIN_RE2 = /颜色|厚度|净含量|包装规格|尺码|克重|重量/;
-      const _selfDims2 = (DIMS || []).filter((d) => !_BUILTIN_RE2.test(normDim(d)));
-      const _wantVals2 = [...new Set(_selfDims2.flatMap((d) => SKUS.map((k) => String(k[d] ?? "").trim()).filter(Boolean)))];
+      const _built = Array.isArray(builtDims) && builtDims.length
+        ? builtDims.map((x) => normDim(x))
+        : (DIMS || []).filter((d) => !_BUILTIN_RE2.test(normDim(d)));
+      const _selfDims2 = (DIMS || []).filter((d) => _built.includes(normDim(d)));
+      // ★★ v1.1.97（审阅者 1.1.95 复验）：dim1 只校验**第一维**、dim2 校验**第二维**
+      //   （之前把两维的值全塞进 dim1 → 2 维时误报「缺:第二维的值」）
+      const _valsOf = (dn) => [...new Set(SKUS.map((k) => String(k[dn] ?? "").trim()).filter(Boolean))];
+      const _want1 = _selfDims2.length >= 1 ? _valsOf(_selfDims2[0]) : [];
+      const _want2 = _selfDims2.length >= 2 ? _valsOf(_selfDims2[1]) : [];
       const _got1 = raw.dim1 || [];
-      const _miss1 = _wantVals2.filter((v) => !_got1.includes(v));
+      const _got2 = raw.dim2 || [];
+      const _miss1 = _want1.filter((v) => !_got1.includes(v));
       add("spec_values_dim1", _miss1.length === 0 ? "pass" : "fail",
-        JSON.stringify(_got1) + (_wantVals2.length ? " 期望:" + JSON.stringify(_wantVals2) : "(无自建维度)") + (_miss1.length ? " 缺:" + JSON.stringify(_miss1) : ""));
+        JSON.stringify(_got1) + (_want1.length ? " 期望:" + JSON.stringify(_want1) : "(无自建维度)") + (_miss1.length ? " 缺:" + JSON.stringify(_miss1) : ""));
+      if (_selfDims2.length >= 2) {
+        const _miss2 = _want2.filter((v) => !_got2.includes(v));
+        add("spec_values_dim2", _miss2.length === 0 ? "pass" : "fail",
+          JSON.stringify(_got2) + " 期望:" + JSON.stringify(_want2) + (_miss2.length ? " 缺:" + JSON.stringify(_miss2) : ""));
+      }
     }
     add("spec_values_dim2", "pass", "单自建规格类型时无第二维");
   }
