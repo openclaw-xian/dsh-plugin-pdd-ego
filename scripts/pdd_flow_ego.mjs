@@ -4512,7 +4512,28 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
       continue;
     }
     const got = raw.props[k] || "";
-    add("attr_" + k, got.includes(want) ? "pass" : "fail", got || "(空)");
+        // ★ v1.1.93（R1 复验 2026-12-05）：日期类属性归一化比对
+        //   pack 填「2026年」，页面被日历填成「2026-12-05」→ 原来判 FAIL（误报）
+        const _isDateLabel = /日期|时间|年月/.test(String(k));
+        const _ymd = (x) => {
+          const m = String(x || '').match(/(\d{4})\D{0,3}(\d{1,2})?\D{0,3}(\d{1,2})?/);
+          if (!m) return null;
+          const y = m[1];
+          const mo = m[2] ? String(Number(m[2])).padStart(2, '0') : null;
+          const d = m[3] ? String(Number(m[3])).padStart(2, '0') : null;
+          return { y, ym: mo ? y + '-' + mo : null, ymd: mo && d ? y + '-' + mo + '-' + d : null };
+        };
+        let _okAttr = got.includes(want);
+        if (!_okAttr && (_isDateLabel || _ymd(want))) {
+          const a = _ymd(want);
+          const b = _ymd(got);
+          if (a && b) {
+            _okAttr = a.y === b.y
+              && (!a.ym || !b.ym || a.ym === b.ym)
+              && (!a.ymd || !b.ymd || a.ymd === b.ymd);
+          }
+        }
+        add("attr_" + k, _okAttr ? "pass" : "fail", got || "(空)");
   }
   const V0 = [...new Set(SKUS.map((s) => String(s[DIMS[0]] ?? "")))];
   // ★ 单维（DIMS 只有 1 个）时 V1 必须为空数组：否则 DIMS[1]=undefined → V1=[""]（长度 1，校验误判 fail）
