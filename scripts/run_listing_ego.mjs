@@ -343,6 +343,25 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
   const direct = {};
   for (const [k, arr] of Object.entries(P.attributes || {})) (DIRECT.has(k) ? direct : drop)[k] = arr;
   const ar = await applyAttributesByCandidates(page, drop);
+
+  // ★★ v1.1.89（用户 2026-12-05）：**动态必填**——填了「产地」之后才出现「是否为特殊用途化妆品」
+  //   而且属性区滚动后会被虚拟卸载（实测滚到规格区后 querySelectorAll 返回 0 项）
+  //   → 填完一轮属性后：滚回属性区 → 重扫 → 补填，循环最多 3 轮
+  for (let _rnd = 1; _rnd <= 3; _rnd++) {
+    // 滚回属性区（保证 DOM 已挂载）
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="beast-core-form-item"][id^="basic.propertys."]');
+      if (el) el.scrollIntoView({ block: "center" });
+    }).catch(() => {});
+    await sleep(600);
+    const _req = await fillPageOnlyRequired(page, {
+      skipLabels: ["化妆品批准文号"],
+    }).catch(() => []);
+    const _ok = (_req || []).filter((x) => x && x.ok);
+    console.log("[上架]", stamp(), "⑤ 动态必填第" + _rnd + "轮 =", JSON.stringify(_req || []).slice(0, 400));
+    if (!_ok.length) break;
+  }
+
   // ★ L1：下拉候选失败的（可能是文本控件被当成下拉）→ 自动回退文本直填
   try {
     const _failed = [...new Set([
@@ -678,20 +697,6 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
   }
 
   // ⑩ 终校验
-  // ★★ v1.1.88（用户 2026-12-05）：补填「页面有、素材包没有」的必填下拉
-  //   （面膜「是否为特殊用途化妆品」——跟踪时不存在，发品页才出现）
-  //   放在 validateForm 之前：此时所有分区都已渲染，读到的是最终状态
-  {
-    const _req = await fillPageOnlyRequired(page, {
-      skipLabels: ["化妆品批准文号"],
-    }).catch(() => []);
-    const _refilled = (_req || []).filter((x) => x && x.ok);
-    if (_refilled.length) {
-      console.log("[上架]", stamp(), "⑤ 补填页面必填 =", JSON.stringify(_refilled).slice(0, 400));
-    } else {
-      console.log("[上架]", stamp(), "⑤ 补填页面必填 = (无新增必填项)");
-    }
-  }
 
   const vf = await validateForm(page, { ...P, main_images: D.main_images || [], detail_images: D.detail_images || [], _assets: { whiteBgExpected: !!ASSETS.whiteBg, videoExpected: !!ASSETS.video } });
   console.log("[上架]", stamp(), "⑩ validateForm allPass =", vf.allPass, "| anyFail =", vf.anyFail);

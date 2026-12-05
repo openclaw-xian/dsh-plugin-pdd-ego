@@ -111,6 +111,17 @@ if (!sc || sc.ok !== true) {
 }
 
 console.log('[侦察] 抓取类目资料（withOptions=' + WITH_OPTIONS + '）...');
+// ★★ v1.1.89（用户 2026-12-05：「是填了产地之后才出现的」）
+//   侦察时属性全空 → 动态必填项（如「是否为特殊用途化妆品」）**不渲染** → 抓不到
+//   正解：先把页面上所有下拉**选第一个选项**（模拟真实填写）→ 再抓属性
+{
+  const prefill = await flow
+    .prefillDropdownsForRecon(page)
+    .catch((e) => ({ ok: false, err: String(e.message).slice(0, 100) }));
+  console.log('[侦察] 预填下拉（为了触发动态属性）=', JSON.stringify(prefill).slice(0, 300));
+  await new Promise((r) => setTimeout(r, 1200));
+}
+
 const prof = await flow.dumpCategoryProfile(page, { withOptions: WITH_OPTIONS, optionLimit: 40 });
 
 // ★ B6：dump 出来的类目必须和传入的一致（防止连续侦察时张冠李戴）

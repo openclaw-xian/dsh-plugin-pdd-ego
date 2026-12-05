@@ -1723,6 +1723,68 @@ export async function fillPageOnlyRequired(page, { skipLabels = [], chooseText =
   return done;
 }
 
+
+/**
+ * ★★ v1.1.89（用户 2026-12-05）：侦察前把下拉都选第一个选项
+ *   为什么：平台有动态必填（如面膜的「是否为特殊用途化妆品」），
+ *   它在「产地」选完后才出现；侦察时属性全空 → 永远抓不到
+ *   做法：逐个 form-item → 点开下拉 → 选第一个选项（不动文本输入框）
+ */
+export async function prefillDropdownsForRecon(page, { maxItems = 25 } = {}) {
+  const done = [];
+  // 先回读有哪些下拉要填
+  const targets = await page
+    .evaluate((max) => {
+      const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      const out = [];
+      const items = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis);
+      for (const it of items) {
+        if (out.length >= max) break;
+        const labEl = it.querySelector('label');
+        const name = norm(labEl ? labEl.innerText : '').replace(/^[*\uff0a\s]+/, '').replace(/^\u91cd\u8981\s*/, '').trim();
+        if (!name || name.length > 20) continue;
+        // 只填下拉（placeholder 含「请选择」或有 select 结构），不动文本框
+        const inp = [...it.querySelectorAll('input')].filter(vis)[0];
+        const ph = inp ? String(inp.placeholder || '') : '';
+        const hasSel = !!it.querySelector('[class*="select"], [role="combobox"]');
+        if (!hasSel && !/\u8bf7\u9009\u62e9/.test(ph)) continue;
+        if (inp && String(inp.value || '').trim()) continue;
+        const t = it.querySelector('[class*="select"], [role="combobox"], input') || it;
+        t.scrollIntoView({ block: 'center' });
+        const r = t.getBoundingClientRect();
+        out.push({ label: name, x: Math.round(r.x + Math.min(60, r.width / 2)), y: Math.round(r.y + r.height / 2) });
+      }
+      return out;
+    }, maxItems)
+    .catch(() => []);
+
+  for (const tg of targets) {
+    await page.mouse.click(tg.x, tg.y, { label: 'prefill ' + tg.label }).catch(() => {});
+    await sleep(500);
+    const picked = await page
+      .evaluate(() => {
+        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const opts = [...document.querySelectorAll('[role="option"], li, [class*="option"]')].filter((e) => {
+          if (!vis(e)) return false;
+          const t = norm(e);
+          return t && t.length <= 20 && !/\u8bf7\u9009\u62e9|\u52a0\u8f7d|\u6682\u65e0/.test(t);
+        });
+        if (!opts.length) return null;
+        opts[0].click();
+        return norm(opts[0]);
+      })
+      .catch(() => null);
+    await sleep(400);
+    if (picked) done.push({ label: tg.label, picked });
+    // 关掉可能剩下的浮层
+    await page.keyboard.press('Escape').catch(() => {});
+    await sleep(150);
+  }
+  return done;
+}
+
 /** 打开发布页（直接访问 → 列表入口兜底 → 已进表单识别） */
 export async function openPublishPage(task, page, { timeoutMs = 60000 } = {}) {
   const readyCheck = async (pg) =>
