@@ -509,7 +509,22 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
           .evaluate(() => {
             const t = (document.body.innerText || '').replace(/\s+/g, ' ');
             const hits = [];
-            for (const kw of ['生鲜', '食品', '资质', '许可证', '承诺函', '冷链', '检验检疫', '进口']) if (t.includes(kw)) hits.push(kw);
+            // ★★ 收紧（2026-12-05）：只认**明确的资质门禁文案**，不能靠单个词
+            //   （实测毛巾页也有「资质」字样 → 误判 needs_qualification）
+            const PATTERNS = [
+              /需要审核任意一项资质/,
+              /\u98df\u54c1\u7ecf\u8425\u627f\u8bfa\u51fd/,
+              /\u98df\u54c1\u751f\u4ea7\u8bb8\u53ef\u8bc1/,
+              /\u98df\u54c1\u7ecf\u8425\u8bb8\u53ef\u8bc1/,
+              /\u4ec5\u9500\u552e\u9884\u5305\u88c5\u98df\u54c1\u5907\u6848\u51ed\u8bc1/,
+              /\u5c0f\u4f5c\u574a\u8bb8\u53ef\u8bc1/,
+              /\u751f\u9c9c\u7c7b\u76ee.{0,10}\u9650\u5236/,
+              /\u672a\u6ee1\u8db3.{0,10}\u524d\u7f6e\u6761\u4ef6/,
+            ];
+            for (const re of PATTERNS) {
+              const mm = String(t || '').match(re);
+              if (mm) hits.push(String(mm[0]).slice(0, 20));
+            }
             return hits;
           })
           .catch(() => []);
@@ -2519,40 +2534,48 @@ export async function removeSpecValue(page, group, value) {
 
 /** 提交一个规格值（点空槽 → insertText → Tab；与插件 robustCommitSpecValue 同法） */
 export async function robustCommitSpecValue(page, group, value) {
-  // ★★ 简单直填（用户 2026-12-05：「填个颜色规格值怎么会这么麻烦」）
-  //   不搞 isValueInput 复杂判据：**直接按「自定义 + 当前类型名」精确找**，找不到再退回旧路径
+  // ★★ 方案 1（审阅者 2026-12-05）：简单直填 + **group 过滤**
+  //   根因：通用 placeholder（「请输入规格名称」）时，所有值框同名 → group2 会命中 group1 的框
+  //   （实测：手机壳的「大号」写进了「颜色」列）
+  //   正解：按「规格类型1/2 的**相对位置**」划分组，只在本组内找空框
   {
     const simple = await page
-      .evaluate(({ g, v }) => {
+      .evaluate(({ g }) => {
         const norm = (x) => String(x || '').trim();
-        const typePh = g === 2 ? '规格类型2' : '规格类型1';
-        const typeEl = [...document.querySelectorAll('input')].find((e) => e.placeholder === typePh);
-        const typeName = norm(typeEl && typeEl.value);
+        const vis = (e) => !!(e && e.offsetParent);
         const all = [...document.querySelectorAll('input')];
-        // ① 精确匹配「自定义 + 类型名」
-        // ★ 优先找**空的」自定义 + 类型名」框（已填的会变成 chip，平台会新增空框）
-        const _cands = typeName ? all.filter((e) => norm(e.placeholder) === '自定义' + typeName) : [];
-        let target = _cands.find((e) => !norm(e.value)) || _cands[0] || null;
-        // ② 通用占位符
-        if (!target) target = all.find((e) => norm(e.placeholder) === '请输入规格值');
-        if (!target) target = all.find((e) => norm(e.placeholder) === '请输入规格名称');
-        // ③ 所有「自定义+类型名」里找空的
+        const t1 = all.find((e) => e.placeholder === '\u89c4\u683c\u7c7b\u578b1');
+        const t2 = all.find((e) => e.placeholder === '\u89c4\u683c\u7c7b\u578b2');
+        const t2i = t2 ? all.indexOf(t2) : -1;
+        const t1i = t1 ? all.indexOf(t1) : -1;
+        // 本组范围：group2 = (t2i, ∞)；group1 = [t1i, t2i)
+        const inGroup = (e) => {
+          const i = all.indexOf(e);
+          if (i < 0) return false;
+          if (g === 2) return t2i >= 0 && i > t2i;
+          return t2i < 0 ? i > t1i : i > t1i && i < t2i;
+        };
+        const typeNames = [(t1 && t1.value) || '', (t2 && t2.value) || ''].map((x) => String(x || '').trim()).filter(Boolean);
+        const isValueInput = (e) => {
+          const ph = norm(e.placeholder);
+          if (ph === '\u8bf7\u8f93\u5165\u89c4\u683c\u540d\u79f0' || ph === '\u8bf7\u8f93\u5165\u89c4格值') return true;
+          if (!ph.startsWith('\u81ea定义')) return false;
+          return typeNames.includes(ph.slice(3));
+        };
+        const cands = all.filter((e) => vis(e) && isValueInput(e) && inGroup(e));
+        const empty = cands.find((e) => !norm(e.value));
+        const target = empty || cands[cands.length - 1] || null;
         if (!target) {
-          const cands = all.filter((e) => typeName && norm(e.placeholder) === '自定义' + typeName);
-          target = cands.find((e) => !norm(e.value)) || cands[0] || null;
-        }
-        if (!target) {
-          const allPh = all.map((e) => norm(e.placeholder)).filter(Boolean).slice(0, 20);
-          return { ok: false, where: 'no_target', typeName, allPh };
+          return { ok: false, where: 'no_slot_in_group', g, t2i, t1i, typeNames, cands: cands.length };
         }
         target.scrollIntoView({ block: 'center' });
         const r = target.getBoundingClientRect();
-        return { ok: true, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), ph: norm(target.placeholder), cur: norm(target.value) };
-      }, { g: group, v: String(value) })
+        return { ok: true, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), ph: norm(target.placeholder), cur: norm(target.value), idx: all.indexOf(target), t2i };
+      }, { g: group })
       .catch((e) => ({ ok: false, where: 'throw', err: String(e && e.message) }));
 
     if (simple && simple.ok) {
-      await page.mouse.click(simple.x, simple.y, { label: 'spec-simple' }).catch(() => {});
+      await page.mouse.click(simple.x, simple.y, { label: 'spec-simple-g' + group }).catch(() => {});
       await sleep(180);
       if (simple.cur) {
         await page.keyboard.press('Control+a').catch(() => {});
@@ -2566,15 +2589,17 @@ export async function robustCommitSpecValue(page, group, value) {
       const back = await page
         .evaluate((a) => {
           const norm = (x) => String(x || '').trim();
-          const el = [...document.querySelectorAll('input')].find((e) => norm(e.placeholder) === a.ph);
+          const all = [...document.querySelectorAll('input')];
+          const el = all[a.idx];
           return el ? norm(el.value) : null;
-        }, { ph: simple.ph })
+        }, { idx: simple.idx })
         .catch(() => null);
-      if (back && back.includes(String(value))) return { ok: true, how: 'simple', ph: simple.ph, value: back };
+      if (back && back.includes(String(value))) return { ok: true, how: 'simple_g' + group, ph: simple.ph, value: back };
       return { ok: false, reason: 'simple_no_land', ph: simple.ph, back };
     }
-    console.log('[上架] ⑥ 简单直填失败 =', JSON.stringify(simple || {}).slice(0, 220));
+    console.log('[\u4e0a\u67b6] \u2465 \u7b80\u5355\u76f4\u586b(g' + group + ')\u5931\u8d25 =', JSON.stringify(simple || {}).slice(0, 200));
   }
+
 
   const ci = await page.evaluate((g) => {
     // 规格类型 + 规格值输入（不同类目 placeholder 不同：背景墙贴=「请输入规格名称」，地毯=「自定义颜色/自定义尺寸」）
