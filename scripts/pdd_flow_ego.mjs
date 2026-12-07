@@ -2013,6 +2013,52 @@ export async function fillSizeZone(page, values, { template = '\u4e2d\u56fd\u780
     })
     .catch(() => []);
 
+  // ★★ 勾完码数后**立即**填尺码表（实测：晚了表就没了 / 页面滚走了）
+  try {
+    await sleep(2000);
+    const _chartAll = SIZE_CHART_CN || {};
+    const _chart = {};
+    for (const sz of out.filled) {
+      if (_chartAll[sz]) _chart[sz] = _chartAll[sz];
+    }
+    if (Object.keys(_chart).length) {
+      out.sizeChart = await fillSizeChart(page, _chart).catch((e) => ({ ok: false, err: String(e.message).slice(0, 80) }));
+      console.log('[上架] ⑤d 尺码表(内部) =', JSON.stringify(out.sizeChart).slice(0, 300));
+    }
+  } catch (e) {
+    out.sizeChart = { err: String(e.message).slice(0, 60) };
+  }
+
+  // ★ 诊断：勾完码数后，页面上到底有没有「尺码表」
+  try {
+    const _pg = await page
+      .evaluate(() => {
+        const t = (document.body.innerText || '').replace(/\s+/g, ' ');
+        const i = t.indexOf('\u5c3a\u7801\u8868');
+        return {
+          bodyLen: t.length,
+          hasChartWord: i >= 0,
+          around: i >= 0 ? t.slice(Math.max(0, i - 50), i + 300) : '',
+          sizeSegs: (() => {
+            const out = [];
+            let k = 0;
+            while (out.length < 6) {
+              const j = t.indexOf('\u5c3a\u7801', k);
+              if (j < 0) break;
+              out.push(t.slice(Math.max(0, j - 20), j + 80));
+              k = j + 2;
+            }
+            return out;
+          })(),
+          tables: [...document.querySelectorAll('table')].filter((x) => x.offsetParent).map((x) => (x.innerText || '').replace(/\s+/g, ' ').slice(0, 120)),
+        };
+      })
+      .catch((e) => ({ err: String(e && e.message) }));
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync('D:/ego-pdd/_after_size.json', JSON.stringify(_pg, null, 2), 'utf8');
+    console.log('[上架] ⑤d 勾完码数后 hasChart =', _pg && _pg.hasChartWord, '| tables =', (_pg && _pg.tables || []).length);
+  } catch (e) {}
+
   return { ...out, ok: out.missed.length === 0, checked: back };
 }
 
@@ -2080,32 +2126,72 @@ export async function fillSizeChart(page, chart) {
     page.evaluate(() => {
       const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
       const vis = (e) => !!(e && e.offsetParent);
+      const SIZE_RE = /^(XXS|XS|S|M|L|XL|2XL|3XL|4XL|5XL|6XL)$/;
+      // ★★ 实测：**表头和数据行是两个独立的 table**
+      //   table[0] = 表头（尺码 身高(cm) ...）
+      //   table[1] = 数据行（S / M / L ...）  ← 要标记这个
+      for (const old of [...document.querySelectorAll('[data-dsh-chart]')]) old.removeAttribute('data-dsh-chart');
+      let headerTb = null;
+      let dataTb = null;
       for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
         const head = norm(tb.querySelector('tr') || tb);
-        if (/\u8eab\u9ad8|\u4f53\u91cd/.test(head)) {
-          tb.setAttribute('data-dsh-chart', '1');
-          const sample = [...tb.querySelectorAll('tr')].slice(0, 4).map((tr) => {
-            const cells = [...tr.querySelectorAll('td,th')];
-            return {
-              n: cells.length,
-              texts: cells.map((c) => norm(c).slice(0, 12)),
-              inputs: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => ({ type: i.type, ph: i.placeholder || '', v: String(i.value || '') }))).length,
-            };
-          });
-          return { ok: true, head: head.slice(0, 90), sample };
+        // 表头 table
+        if (!headerTb && /\u8eab\u9ad8\(cm\)|\u4f53\u91cd\(kg\)/.test(head)) headerTb = tb;
+        // 数据 table：有一行的第一列是尺码文本
+        if (!dataTb) {
+          for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
+            const c0 = tr.querySelector('td,th');
+            if (c0 && SIZE_RE.test(norm(c0))) {
+              dataTb = tb;
+              break;
+            }
+          }
         }
       }
-      return { ok: false, where: 'chart_table_not_found' };
+      const tb = dataTb || headerTb;
+      if (!tb) return { ok: false, where: 'chart_table_not_found' };
+      tb.setAttribute('data-dsh-chart', '1');
+      const sample = [...tb.querySelectorAll('tr')].slice(0, 4).map((tr) => {
+        const cells = [...tr.querySelectorAll('td,th')];
+        return {
+          n: cells.length,
+          texts: cells.map((c) => norm(c).slice(0, 12)),
+          inputs: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => ({ type: i.type, ph: i.placeholder || '', v: String(i.value || '') }))).length,
+        };
+      });
+      return { ok: true, head: norm(tb.querySelector('tr') || tb).slice(0, 80), isDataTable: !!dataTb, sample };
     });
 
-  // 1) 定位尺码表
+  // 1) 定位尺码表（它在规格区最下面 → 需要先滚到底才渲染）
   let found = null;
-  for (let k = 0; k < 6; k++) {
+  for (let k = 0; k < 10; k++) {
+    // 先尝试滚到底部
+    await page
+      .evaluate(() => {
+        const tb = document.querySelector('[data-dsh-chart]');
+        if (tb) {
+          tb.scrollIntoView({ block: 'center' });
+          return;
+        }
+        // 没标记：滚到「自定义尺码排序」或页面底部
+        const el = [...document.querySelectorAll('*')].filter(
+          (e) => e.offsetParent && /\u81ea\u5b9a\u4e49\u5c3a\u7801\u6392\u5e8f|\u5c3a\u7801\u8868|\u5c3a\u7801\u53c2\u6570/.test(e.innerText || '') && (e.innerText || '').length < 800,
+        )[0];
+        if (el) el.scrollIntoView({ block: 'center' });
+        else window.scrollTo(0, document.body.scrollHeight);
+      })
+      .catch(() => {});
+    await sleep(1000);
     found = await findChart().catch(() => null);
     if (found && found.ok) break;
-    await sleep(800);
   }
   if (!found || !found.ok) return { ...out, ok: false, reason: 'chart_table_not_found' };
+
+  // ★ 诊断：dump 尺码表实际行结构
+  try {
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync('D:/ego-pdd/_chart_rows.json', JSON.stringify(found, null, 2), 'utf8');
+  } catch (e) {}
 
   // 2) 滚到尺码表
   await page
