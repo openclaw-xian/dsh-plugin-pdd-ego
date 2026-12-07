@@ -9,7 +9,7 @@ import {
   log, sleep, connectShop, dismissOverlays, detectCategoryPage, openManualCategoryPicker, searchCategory,
   gotoUrl, clickText,
   goNextToForm, uploadMainImages, waitMainUploads, waitCategoryPickerReady, fillTitle, uploadZoneFast, readDetailZone, fillBrand,
-  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, ensureSpecTable, fillPageOnlyRequired, dumpSizeZone, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
+  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, ensureSpecTable, fillPageOnlyRequired, dumpSizeZone, dumpSizeChart, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
   uploadMissingPreviews, countPreviewCells, setRefPrice, validateForm, readImageCounters, uploadVideo, uploadWhiteBg,
   packagingLabelState, mainImagesState, clearZone, readAllSkuRows, makeStickyMapRow, getScrollMeta,
   checkDuplicate, validateSpecValues, repairSpecMatrix, cleanExtraDetails, openPublishPage, pathSuffixMatch,
@@ -479,7 +479,33 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
     console.log("[上架]", stamp(), "⑤d 尺码区诊断 =", JSON.stringify(_sz).slice(0, 3000));
   }
     // ★ 测试开关：CFG.stopAt === "5d" → 只测到规格区就停（不跑完整流程）
+    // ★ dump 尺码表（勾完码数后出现）
+    try {
+      // 先滚到尺码表区域 + 等它渲染（勾完码数后异步出现）
+      await page.evaluate(() => {
+        const t = (document.body.innerText || "").replace(/\s+/g, " ");
+        const el = [...document.querySelectorAll("*")].find((e) => e.offsetParent && /尺码表/.test(e.innerText || "") && (e.innerText || "").length < 3000);
+        if (el) el.scrollIntoView({ block: "center" });
+      }).catch(() => {});
+      await sleep(2500);
+      const _ch = await dumpSizeChart(page).catch((e) => ({ err: String(e.message).slice(0, 80) }));
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync('D:/ego-pdd/_chart_dump.json', JSON.stringify(_ch, null, 2), 'utf8');
+      console.log("[上架]", stamp(), "⑤d 尺码表诊断 =", JSON.stringify(_ch).slice(0, 500));
+    } catch (e) {}
     if (String(CFG.stopAt || "") === "5d") {
+      // dump 整页文本 + 所有 table（找尺码表）
+      await sleep(2500);
+      try {
+        const _info = await page.evaluate(() => {
+          const t = (document.body.innerText || "").replace(/\s+/g, " ");
+          const tbls = [...document.querySelectorAll("table")].filter((x) => x.offsetParent).map((x) => (x.innerText || "").replace(/\s+/g, " ").slice(0, 200));
+          return { bodyLen: t.length, hasChart: /尺码表/.test(t), tables: tbls.slice(0, 5), tail: t.slice(-1500) };
+        }).catch((e) => ({ err: String(e.message) }));
+        const { writeFileSync } = await import('node:fs');
+        writeFileSync('D:/ego-pdd/_page_info.json', JSON.stringify(_info, null, 2), 'utf8');
+        console.log("[上架]", stamp(), "⑤d 页面信息已写入 _page_info.json");
+      } catch (e) {}
       console.log("[上架]", stamp(), "⑤d ★ stopAt=5d → 到此为止，不继续跑");
       process.exit(0);
     }
@@ -781,6 +807,42 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
     }
   }
 
+
+  // ★ 调试：dump 整页信息（找尺码表等）
+  if (String(CFG.dumpPage || "") === "1") {
+    try {
+      await sleep(2000);
+      const _info = await page.evaluate(() => {
+        const t = (document.body.innerText || "").replace(/\s+/g, " ");
+        const tables = [...document.querySelectorAll("table")].filter((x) => x.offsetParent).map((x) => ({
+          txt: (x.innerText || "").replace(/\s+/g, " ").slice(0, 300),
+          inputs: [...x.querySelectorAll("input")].filter((i) => i.offsetParent).length,
+        }));
+        const i = t.indexOf("尺码表");
+        return {
+          bodyLen: t.length,
+          hasChart: i >= 0,
+          around: i >= 0 ? t.slice(Math.max(0, i - 80), i + 500) : "",
+          tableCount: tables.length,
+          tables: tables.slice(0, 8),
+          sizeSegs: (() => {
+            const out = [];
+            let k = 0;
+            while (out.length < 8) {
+              const j = t.indexOf("尺码", k);
+              if (j < 0) break;
+              out.push(t.slice(Math.max(0, j - 30), j + 100));
+              k = j + 2;
+            }
+            return out;
+          })(),
+        };
+      }).catch((e) => ({ err: String(e.message) }));
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync('D:/ego-pdd/_page_full.json', JSON.stringify(_info, null, 2), 'utf8');
+      console.log("[上架]", stamp(), "dumpPage 已写入 _page_full.json");
+    } catch (e) {}
+  }
   console.log("[上架]", stamp(), "★ 未提交 · 草稿 goods_id =", gid || "(见 URL)");
   console.log("[上架]", stamp(), "URL =", await page.url());
   if (CFG.shotDir || CFG.shot === true) {

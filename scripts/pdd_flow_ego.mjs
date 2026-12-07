@@ -2016,6 +2016,196 @@ export async function fillSizeZone(page, values, { template = '\u4e2d\u56fd\u780
   return { ...out, ok: out.missed.length === 0, checked: back };
 }
 
+
+/**
+ * ★ dump 尺码表区（勾完码数后出现）的结构
+ *   形态：尺码(S/M/L/XL...) | 身高(cm) | 体重(kg) | 操作(上移/下移)
+ *   每个格子是 input，可能有「区间值」checkbox（勾上填区间如 150-160）
+ */
+export async function dumpSizeChart(page) {
+  return page.evaluate(() => {
+    const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+    const vis = (e) => !!(e && e.offsetParent);
+    const body = norm(document.body);
+    const hasChart = /\u5c3a\u7801\u8868/.test(body) && /\u5c3a\u7801\u53c2\u6570|\u8eab\u9ad8\(cm\)|\u4f53\u91cd\(kg\)/.test(body);
+    if (!hasChart) return { ok: false, where: 'no_size_chart' };
+    // 找尺码表的 table
+    const tables = [...document.querySelectorAll('table')].filter((t) => vis(t));
+    const hits = tables.map((tb) => {
+      const t = norm(tb).slice(0, 200);
+      return { tb, t };
+    }).filter((x) => /\u8eab\u9ad8|\u4f53\u91cd|\u5c3a\u7801/.test(x.t));
+    if (!hits.length) return { ok: false, where: 'no_table', hasChart };
+    const tb = hits[0].tb;
+    const rows = [...tb.querySelectorAll('tr')].filter(vis).map((tr, ri) => {
+      const cells = [...tr.querySelectorAll('th,td')];
+      return {
+        ri,
+        head: cells.map((c) => norm(c).slice(0, 16)).slice(0, 6),
+        inputs: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => ({ ph: i.placeholder || '', type: i.type, val: String(i.value || '') }))).slice(0, 8),
+      };
+    });
+    // 参数复选框
+    const params = [...document.querySelectorAll('label,input[type="checkbox"]')].filter(vis)
+      .map((e) => {
+        const cb = e.tagName === 'INPUT' ? e : e.querySelector('input[type="checkbox"]');
+        const txt = norm(e).slice(0, 20);
+        if (!cb || !/\uff08|cm|kg|\)/.test(txt)) return null;
+        return { text: txt, checked: !!cb.checked };
+      }).filter(Boolean).slice(0, 12);
+    // 区间值
+    const ranges = [...document.querySelectorAll('label,input[type="checkbox"]')].filter(vis)
+      .map((e) => {
+        const cb = e.tagName === 'INPUT' ? e : e.querySelector('input[type="checkbox"]');
+        const txt = norm(e).slice(0, 16);
+        if (!cb || !/\u533a\u95f4\u503c/.test(txt)) return null;
+        return { text: txt, checked: !!cb.checked };
+      }).filter(Boolean).slice(0, 6);
+    return { ok: true, hasChart: true, tableCount: hits.length, rowCount: rows.length, rows: rows.slice(0, 10), params, ranges, tableText: norm(tb).slice(0, 300) };
+  }).catch((e) => ({ ok: false, err: String(e && e.message) }));
+}
+
+
+/**
+ * ★★ 服饰类尺码表（用户 2026-12-07）：勾完码数后出现的「尺码表」区
+ *   结构：尺码(S/M/L/XL/2XL/3XL) | 身高(cm) | 体重(kg) | 操作
+ *   未填会报「N个规格值尺码信息未填写正确」
+ *   @param chart { S: {h:'150-160', w:'35-42.5'}, M: {...} }  （kg，不是斤）
+ */
+export async function fillSizeChart(page, chart) {
+  const out = { filled: [], missed: [], paramsOn: [] };
+  if (!chart || !Object.keys(chart).length) return { ...out, skipped: 'no_chart_data' };
+
+  // 1) 滚到尺码表区
+  await page
+    .evaluate(() => {
+      const t = (document.body.innerText || '').replace(/\s+/g, ' ');
+      const i = t.indexOf('\u5c3a\u7801\u8868');
+      if (i < 0) return;
+      const els = [...document.querySelectorAll('*')].filter((e) => e.offsetParent && /\u5c3a\u7801\u53c2\u6570|\u8eab\u9ad8\(cm\)/.test(e.innerText || ''));
+      const el = els.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0];
+      if (el) el.scrollIntoView({ block: 'center' });
+    })
+    .catch(() => {});
+  await sleep(1200);
+
+  // 2) 勾「身高」「体重」参数（已勾就跳过）
+  const params = await page
+    .evaluate(() => {
+      const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      const out = [];
+      for (const lab of [...document.querySelectorAll('label')].filter(vis)) {
+        const txt = norm(lab);
+        if (!/\u8eab\u9ad8|\u4f53\u91cd/.test(txt) || txt.length > 16) continue;
+        const cb = lab.querySelector('input[type="checkbox"]') || lab.parentElement?.querySelector('input[type="checkbox"]');
+        if (!cb) continue;
+        const rc = cb.getBoundingClientRect();
+        out.push({ text: txt, checked: !!cb.checked, x: Math.round(rc.x + rc.width / 2), y: Math.round(rc.y + rc.height / 2) });
+      }
+      return out;
+    })
+    .catch(() => []);
+  for (const p of params) {
+    if (!p.checked) {
+      await page.mouse.click(p.x, p.y, { label: 'chart-param ' + p.text }).catch(() => {});
+      await sleep(500);
+    }
+    out.paramsOn.push(p.text);
+  }
+  await sleep(800);
+
+  // 3) 逐行填：按尺码文本找行 → 填身高/体重
+  for (const [size, v] of Object.entries(chart)) {
+    const pos = await page
+      .evaluate((sz) => {
+        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const tables = [...document.querySelectorAll('table')].filter(vis);
+        for (const tb of tables) {
+          const rows = [...tb.querySelectorAll('tr')].filter(vis);
+          for (const tr of rows) {
+            const cells = [...tr.querySelectorAll('td,th')];
+            if (!cells.length) continue;
+            const first = norm(cells[0]);
+            if (first !== sz) continue;
+            // 本行的 input：第 2 个是身高、第 3 个是体重
+            const inputs = cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox'));
+            if (inputs.length < 2) return { ok: false, where: 'inputs_lt_2', n: inputs.length, row: first };
+            const r1 = inputs[0].getBoundingClientRect();
+            const r2 = inputs[1].getBoundingClientRect();
+            return {
+              ok: true,
+              row: first,
+              h: { x: Math.round(r1.x + r1.width / 2), y: Math.round(r1.y + r1.height / 2) },
+              w: { x: Math.round(r2.x + r2.width / 2), y: Math.round(r2.y + r2.height / 2) },
+              n: inputs.length,
+            };
+          }
+        }
+        return { ok: false, where: 'row_not_found', sz };
+      }, size)
+      .catch((e) => ({ ok: false, where: 'throw', err: String(e && e.message) }));
+
+    if (!pos || !pos.ok) {
+      out.missed.push({ size, why: pos && pos.where });
+      continue;
+    }
+    // 填身高
+    if (v.h) {
+      await page.mouse.click(pos.h.x, pos.h.y, { label: 'chart-h ' + size }).catch(() => {});
+      await sleep(150);
+      await page.keyboard.press('Control+a').catch(() => {});
+      await page.keyboard.insertText(String(v.h)).catch(() => {});
+      await sleep(180);
+    }
+    // 填体重
+    if (v.w) {
+      await page.mouse.click(pos.w.x, pos.w.y, { label: 'chart-w ' + size }).catch(() => {});
+      await sleep(150);
+      await page.keyboard.press('Control+a').catch(() => {});
+      await page.keyboard.insertText(String(v.w)).catch(() => {});
+      await sleep(180);
+    }
+    // 失焦让平台提交这两个值
+    await page.mouse.click(10, 10, { label: 'chart-blur' }).catch(() => {});
+    await sleep(250);
+    out.filled.push(size);
+  }
+
+  // 4) 回读：表格里已有值的行
+  const back = await page
+    .evaluate(() => {
+      const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      const got = [];
+      for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
+        for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
+          const cells = [...tr.querySelectorAll('td,th')];
+          if (!cells.length) continue;
+          const sz = norm(cells[0]);
+          if (!/^(S|M|L|XL|2XL|3XL|4XL|5XL|XXS|XS)$/.test(sz)) continue;
+          const vals = cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => String(i.value || '').trim())).filter(Boolean);
+          got.push({ size: sz, vals });
+        }
+      }
+      return got;
+    })
+    .catch(() => []);
+
+  return { ...out, ok: out.missed.length === 0, readback: back };
+}
+
+/** 用户 2026-12-07 提供的中国码尺码表（已把斤换算成 kg） */
+export const SIZE_CHART_CN = {
+  S: { h: '150-160', w: '35-42.5' },
+  M: { h: '155-165', w: '42.5-50' },
+  L: { h: '165-175', w: '50-57.5' },
+  XL: { h: '170-180', w: '57.5-65' },
+  '2XL': { h: '175-185', w: '65-75' },
+  '3XL': { h: '175-185', w: '75-82.5' },
+};
+
 /** 打开发布页（直接访问 → 列表入口兜底 → 已进表单识别） */
 export async function openPublishPage(task, page, { timeoutMs = 60000 } = {}) {
   const readyCheck = async (pg) =>
@@ -3252,6 +3442,23 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
       console.log('[上架] ⑤d 尺码区 =', JSON.stringify(_sz).slice(0, 400));
       if (_sz && Array.isArray(_sz.filled) && _sz.filled.length) {
         r = { mode: 'size_zone', filled: _sz.filled, want: values.length, checked: _sz.checked };
+        // ★★ 勾完码数 → 平台会出现「尺码表」（身高/体重必填），不填会报
+        //   「N个规格值尺码信息未填写正确」
+        try {
+          const _chartAll = opts.sizeChart || SIZE_CHART_CN;
+          const _chart = {};
+          for (const sz of _sz.filled) {
+            if (_chartAll[sz]) _chart[sz] = _chartAll[sz];
+          }
+          if (Object.keys(_chart).length) {
+            await sleep(1500);   // 等尺码表渲染
+            const _ch = await fillSizeChart(page, _chart).catch((e) => ({ ok: false, err: String(e.message).slice(0, 90) }));
+            console.log('[上架] ⑤d 尺码表 =', JSON.stringify(_ch).slice(0, 500));
+            r.sizeChart = { ok: !!_ch.ok, filled: _ch.filled, missed: _ch.missed, readback: _ch.readback };
+          }
+        } catch (e) {
+          r.sizeChart = { err: String(e.message).slice(0, 80) };
+        }
       }
     }
     if (!r) {
