@@ -2115,31 +2115,116 @@ export async function fillSizeChart(page, chart) {
   }
   await sleep(800);
 
-  // 3) 逐行填：按尺码文本找行 → 填身高/体重
+  // ★★ 用户 2026-12-07：**区间值要先勾上**（否则单值框不接受区间串）
+  //   勾上后可能变成两个框（起/止）→ 按实际框数填
+  // ★★ 用户 2026-12-07：**区间值要先勾上**（否则单值框不接受区间串）
+  //   实测：cb.click() 无效（受控组件）→ 必须用**真实鼠标点 label 文字**
+  {
+    const ranges = await page
+      .evaluate(() => {
+        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const out = [];
+        for (const lab of [...document.querySelectorAll('label')].filter(vis)) {
+          const txt = norm(lab);
+          if (!/^\u533a\u95f4\u503c$/.test(txt)) continue;
+          const cb = lab.querySelector('input[type="checkbox"]');
+          const r = lab.getBoundingClientRect();
+          out.push({
+            checked: !!(cb && cb.checked),
+            x: Math.round(r.x + r.width / 2),
+            y: Math.round(r.y + r.height / 2),
+            w: Math.round(r.width),
+          });
+        }
+        return out;
+      })
+      .catch(() => []);
+    for (const r of ranges) {
+      if (r.checked) continue;
+      await page.mouse.click(r.x, r.y, { label: 'range-label' }).catch(() => {});
+      await sleep(700);
+    }
+    await sleep(1500);
+    // 回读区间值状态 + 表格结构
+    const _shape = await page
+      .evaluate(() => {
+        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const rangeNow = [...document.querySelectorAll('label')].filter(vis).filter((l) => /^\u533a\u95f4\u503c$/.test(norm(l))).map((l) => {
+          const cb = l.querySelector('input[type="checkbox"]');
+          return !!(cb && cb.checked);
+        });
+        let shape = null;
+        for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
+          const rows = [...tb.querySelectorAll('tr')].filter(vis);
+          if (!rows.length) continue;
+          const f = rows[0].querySelector('td,th');
+          if (!f || !/\u5c3a\u7801/.test(norm(f))) continue;
+          shape = rows.slice(0, 8).map((tr) => {
+            const cells = [...tr.querySelectorAll('td,th')];
+            return {
+              first: cells[0] ? norm(cells[0]).slice(0, 8) : '',
+              n: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox')).length,
+              phs: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => i.placeholder || '')).slice(0, 6),
+            };
+          });
+          break;
+        }
+        return { rangeNow, shape };
+      })
+      .catch((e) => ({ err: String(e && e.message) }));
+    console.log('[上架] ⑤d 区间值 =', JSON.stringify(_shape).slice(0, 500));
+    try {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync('D:/ego-pdd/_chart_shape.json', JSON.stringify(_shape, null, 2), 'utf8');
+    } catch (e) {}
+  }
+
+  // 3) 逐行填：**勾了区间值后每行 4 个框**（身高起/止 + 体重起/止）
+  //   实测：填整串「150-160」会被清空 → 必须拆开填
   for (const [size, v] of Object.entries(chart)) {
+    // ★★ 用户 2026-12-07：平台是**懒渲染**，必须先滚到该行才能填
+    //   （实测：不滚只填得上前 5 行，3XL 永远是空的）
+    await page
+      .evaluate((sz) => {
+        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
+          for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
+            const cells = [...tr.querySelectorAll('td,th')];
+            if (!cells.length) continue;
+            if (norm(cells[0]) === sz) {
+              tr.scrollIntoView({ block: 'center' });
+              return true;
+            }
+          }
+        }
+        return false;
+      }, size)
+      .catch(() => {});
+    await sleep(450);
+
     const pos = await page
       .evaluate((sz) => {
         const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
         const vis = (e) => !!(e && e.offsetParent);
-        const tables = [...document.querySelectorAll('table')].filter(vis);
-        for (const tb of tables) {
-          const rows = [...tb.querySelectorAll('tr')].filter(vis);
-          for (const tr of rows) {
+        for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
+          for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
             const cells = [...tr.querySelectorAll('td,th')];
             if (!cells.length) continue;
-            const first = norm(cells[0]);
-            if (first !== sz) continue;
-            // 本行的 input：第 2 个是身高、第 3 个是体重
-            const inputs = cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox'));
-            if (inputs.length < 2) return { ok: false, where: 'inputs_lt_2', n: inputs.length, row: first };
-            const r1 = inputs[0].getBoundingClientRect();
-            const r2 = inputs[1].getBoundingClientRect();
+            if (norm(cells[0]) !== sz) continue;
+            const inputs = cells
+              .flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox'));
+            if (!inputs.length) return { ok: false, where: 'no_inputs', n: 0, row: sz };
             return {
               ok: true,
-              row: first,
-              h: { x: Math.round(r1.x + r1.width / 2), y: Math.round(r1.y + r1.height / 2) },
-              w: { x: Math.round(r2.x + r2.width / 2), y: Math.round(r2.y + r2.height / 2) },
+              row: sz,
               n: inputs.length,
+              pos: inputs.map((inp) => {
+                const r = inp.getBoundingClientRect();
+                return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+              }),
             };
           }
         }
@@ -2151,23 +2236,52 @@ export async function fillSizeChart(page, chart) {
       out.missed.push({ size, why: pos && pos.where });
       continue;
     }
-    // 填身高
-    if (v.h) {
-      await page.mouse.click(pos.h.x, pos.h.y, { label: 'chart-h ' + size }).catch(() => {});
+
+    // 拆区间：'150-160' → ['150','160']
+    const split = (x) => String(x || '').split(/[-~\uff5e]/).map((s) => s.trim()).filter(Boolean);
+    const hs = split(v.h);
+    const ws = split(v.w);
+    // 按框数分流：4 个 = 身高起/止 + 体重起/止；2 个 = 身高/体重（单值）
+    let vals;
+    if (pos.n >= 4) {
+      vals = [hs[0] || '', hs[1] || hs[0] || '', ws[0] || '', ws[1] || ws[0] || ''];
+    } else if (pos.n === 3) {
+      vals = [String(v.h || ''), String(v.w || ''), ''];
+    } else {
+      vals = [hs.join('-'), ws.join('-')];
+    }
+
+    // ★★ 滚动后行位置会变 → **每个框单独重新取坐标**
+    for (let k = 0; k < vals.length; k++) {
+      if (!vals[k]) continue;
+      const p = await page
+        .evaluate((a) => {
+          const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+          const vis = (e) => !!(e && e.offsetParent);
+          for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
+            for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
+              const cells = [...tr.querySelectorAll('td,th')];
+              if (!cells.length) continue;
+              if (norm(cells[0]) !== a.sz) continue;
+              const inputs = cells
+                .flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox'));
+              const inp = inputs[a.k];
+              if (!inp) return null;
+              inp.scrollIntoView({ block: 'center' });
+              const r = inp.getBoundingClientRect();
+              return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+            }
+          }
+          return null;
+        }, { sz: size, k })
+        .catch(() => null);
+      if (!p) continue;
+      await page.mouse.click(p.x, p.y, { label: 'chart ' + size + ' #' + k }).catch(() => {});
       await sleep(150);
       await page.keyboard.press('Control+a').catch(() => {});
-      await page.keyboard.insertText(String(v.h)).catch(() => {});
-      await sleep(180);
+      await page.keyboard.insertText(String(vals[k])).catch(() => {});
+      await sleep(200);
     }
-    // 填体重
-    if (v.w) {
-      await page.mouse.click(pos.w.x, pos.w.y, { label: 'chart-w ' + size }).catch(() => {});
-      await sleep(150);
-      await page.keyboard.press('Control+a').catch(() => {});
-      await page.keyboard.insertText(String(v.w)).catch(() => {});
-      await sleep(180);
-    }
-    // 失焦让平台提交这两个值
     await page.mouse.click(10, 10, { label: 'chart-blur' }).catch(() => {});
     await sleep(250);
     out.filled.push(size);
@@ -2193,7 +2307,35 @@ export async function fillSizeChart(page, chart) {
     })
     .catch(() => []);
 
-  return { ...out, ok: out.missed.length === 0, readback: back };
+  // ★ 诊断：把结果写文件（stdout 会被截断）
+  try {
+    const diag = await page
+      .evaluate(() => {
+        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const out = [];
+        for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
+          const rows = [...tb.querySelectorAll('tr')].filter(vis).map((tr) => {
+            const cells = [...tr.querySelectorAll('td,th')];
+            return {
+              first: cells[0] ? norm(cells[0]).slice(0, 10) : '',
+              inputs: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => String(i.value || ''))).slice(0, 4),
+            };
+          });
+          out.push({ rows: rows.slice(0, 10) });
+        }
+        return out;
+      })
+      .catch(() => []);
+    const _final = { ...out, ok: out.missed.length === 0, readback: back, tablesDiag: diag };
+    try {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync('D:/ego-pdd/_chart_result.json', JSON.stringify(_final, null, 2), 'utf8');
+    } catch (e) {}
+    return _final;
+  } catch (e) {
+    return { ...out, ok: out.missed.length === 0, readback: back };
+  }
 }
 
 /** 用户 2026-12-07 提供的中国码尺码表（已把斤换算成 kg） */
