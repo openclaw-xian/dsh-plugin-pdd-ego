@@ -2076,205 +2076,126 @@ export async function fillSizeChart(page, chart) {
   const out = { filled: [], missed: [], paramsOn: [] };
   if (!chart || !Object.keys(chart).length) return { ...out, skipped: 'no_chart_data' };
 
-  // 1) 滚到尺码表区
-  await page
-    .evaluate(() => {
-      const t = (document.body.innerText || '').replace(/\s+/g, ' ');
-      const i = t.indexOf('\u5c3a\u7801\u8868');
-      if (i < 0) return;
-      const els = [...document.querySelectorAll('*')].filter((e) => e.offsetParent && /\u5c3a\u7801\u53c2\u6570|\u8eab\u9ad8\(cm\)/.test(e.innerText || ''));
-      const el = els.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0];
-      if (el) el.scrollIntoView({ block: 'center' });
-    })
-    .catch(() => {});
-  await sleep(1200);
-
-  // 2) 勾「身高」「体重」参数（已勾就跳过）
-  const params = await page
-    .evaluate(() => {
+  const findChart = () =>
+    page.evaluate(() => {
       const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
       const vis = (e) => !!(e && e.offsetParent);
-      const out = [];
-      for (const lab of [...document.querySelectorAll('label')].filter(vis)) {
-        const txt = norm(lab);
-        if (!/\u8eab\u9ad8|\u4f53\u91cd/.test(txt) || txt.length > 16) continue;
-        const cb = lab.querySelector('input[type="checkbox"]') || lab.parentElement?.querySelector('input[type="checkbox"]');
-        if (!cb) continue;
-        const rc = cb.getBoundingClientRect();
-        out.push({ text: txt, checked: !!cb.checked, x: Math.round(rc.x + rc.width / 2), y: Math.round(rc.y + rc.height / 2) });
+      for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
+        const head = norm(tb.querySelector('tr') || tb);
+        if (/\u8eab\u9ad8|\u4f53\u91cd/.test(head)) {
+          tb.setAttribute('data-dsh-chart', '1');
+          const sample = [...tb.querySelectorAll('tr')].slice(0, 4).map((tr) => {
+            const cells = [...tr.querySelectorAll('td,th')];
+            return {
+              n: cells.length,
+              texts: cells.map((c) => norm(c).slice(0, 12)),
+              inputs: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => ({ type: i.type, ph: i.placeholder || '', v: String(i.value || '') }))).length,
+            };
+          });
+          return { ok: true, head: head.slice(0, 90), sample };
+        }
       }
-      return out;
-    })
-    .catch(() => []);
-  for (const p of params) {
-    if (!p.checked) {
-      await page.mouse.click(p.x, p.y, { label: 'chart-param ' + p.text }).catch(() => {});
-      await sleep(500);
-    }
-    out.paramsOn.push(p.text);
+      return { ok: false, where: 'chart_table_not_found' };
+    });
+
+  // 1) 定位尺码表
+  let found = null;
+  for (let k = 0; k < 6; k++) {
+    found = await findChart().catch(() => null);
+    if (found && found.ok) break;
+    await sleep(800);
   }
+  if (!found || !found.ok) return { ...out, ok: false, reason: 'chart_table_not_found' };
+
+  // 2) 滚到尺码表
+  await page
+    .evaluate(() => {
+      const tb = document.querySelector('[data-dsh-chart]');
+      if (tb) tb.scrollIntoView({ block: 'center' });
+    })
+    .catch(() => {});
   await sleep(800);
 
-  // ★★ 用户 2026-12-07：**区间值要先勾上**（否则单值框不接受区间串）
-  //   勾上后可能变成两个框（起/止）→ 按实际框数填
-  // ★★ 用户 2026-12-07：**区间值要先勾上**（否则单值框不接受区间串）
-  //   实测：cb.click() 无效（受控组件）→ 必须用**真实鼠标点 label 文字**
-  {
-    const ranges = await page
-      .evaluate(() => {
+  // 3) 勾「区间值」与「身高/体重」（真实鼠标点 label 文字）
+  const clickLabels = async (re, maxN) => {
+    const hits = await page
+      .evaluate((pattern) => {
         const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
         const vis = (e) => !!(e && e.offsetParent);
+        const rx = new RegExp(pattern);
         const out = [];
         for (const lab of [...document.querySelectorAll('label')].filter(vis)) {
           const txt = norm(lab);
-          if (!/^\u533a\u95f4\u503c$/.test(txt)) continue;
+          if (!rx.test(txt) || txt.length > 18) continue;
           const cb = lab.querySelector('input[type="checkbox"]');
+          if (!cb) continue;
           const r = lab.getBoundingClientRect();
-          out.push({
-            checked: !!(cb && cb.checked),
-            x: Math.round(r.x + r.width / 2),
-            y: Math.round(r.y + r.height / 2),
-            w: Math.round(r.width),
-          });
+          out.push({ checked: !!cb.checked, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), txt });
         }
         return out;
-      })
+      }, re)
       .catch(() => []);
-    for (const r of ranges) {
-      if (r.checked) continue;
-      await page.mouse.click(r.x, r.y, { label: 'range-label' }).catch(() => {});
-      await sleep(700);
+    let n = 0;
+    for (const h of hits) {
+      if (n >= maxN) break;
+      if (!h.checked) {
+        await page.mouse.click(h.x, h.y, { label: 'click ' + h.txt }).catch(() => {});
+        await sleep(650);
+        n++;
+      }
+      out.paramsOn.push(h.txt);
     }
-    await sleep(1500);
-    // 回读区间值状态 + 表格结构
-    const _shape = await page
-      .evaluate(() => {
+    return hits.length;
+  };
+
+  await clickLabels('^\u533a\u95f4\u503c$', 4);   // 区间值（身高/体重各一个）
+  await sleep(1200);
+  await clickLabels('\u8eab\u9ad8|\u4f53\u91cd', 4);   // 参数复选
+  await sleep(1200);
+
+  // 4) 逐行填（先滚动 + 每个框单独取坐标）
+  const cellPos = (size, k) =>
+    page
+      .evaluate((a) => {
         const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
         const vis = (e) => !!(e && e.offsetParent);
-        const rangeNow = [...document.querySelectorAll('label')].filter(vis).filter((l) => /^\u533a\u95f4\u503c$/.test(norm(l))).map((l) => {
-          const cb = l.querySelector('input[type="checkbox"]');
-          return !!(cb && cb.checked);
-        });
-        let shape = null;
-        for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
-          const rows = [...tb.querySelectorAll('tr')].filter(vis);
-          if (!rows.length) continue;
-          const f = rows[0].querySelector('td,th');
-          if (!f || !/\u5c3a\u7801/.test(norm(f))) continue;
-          shape = rows.slice(0, 8).map((tr) => {
-            const cells = [...tr.querySelectorAll('td,th')];
-            return {
-              first: cells[0] ? norm(cells[0]).slice(0, 8) : '',
-              n: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox')).length,
-              phs: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => i.placeholder || '')).slice(0, 6),
-            };
-          });
-          break;
+        const tb = document.querySelector('[data-dsh-chart]');
+        if (!tb) return null;
+        for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
+          const cells = [...tr.querySelectorAll('td,th')];
+          if (cells.length < 2) continue;
+          if (norm(cells[0]) !== a.size) continue;
+          tr.scrollIntoView({ block: 'center' });
+          const inputs = cells
+            .flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox'));
+          const inp = inputs[a.k];
+          if (!inp) return null;
+          const r = inp.getBoundingClientRect();
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), n: inputs.length };
         }
-        return { rangeNow, shape };
-      })
-      .catch((e) => ({ err: String(e && e.message) }));
-    console.log('[上架] ⑤d 区间值 =', JSON.stringify(_shape).slice(0, 500));
-    try {
-      const { writeFileSync } = await import('node:fs');
-      writeFileSync('D:/ego-pdd/_chart_shape.json', JSON.stringify(_shape, null, 2), 'utf8');
-    } catch (e) {}
-  }
+        return null;
+      }, { size, k })
+      .catch(() => null);
 
-  // 3) 逐行填：**勾了区间值后每行 4 个框**（身高起/止 + 体重起/止）
-  //   实测：填整串「150-160」会被清空 → 必须拆开填
+  const split = (x) => String(x || '').split(/[-~\uff5e]/).map((t) => t.trim()).filter(Boolean);
+
   for (const [size, v] of Object.entries(chart)) {
-    // ★★ 用户 2026-12-07：平台是**懒渲染**，必须先滚到该行才能填
-    //   （实测：不滚只填得上前 5 行，3XL 永远是空的）
-    await page
-      .evaluate((sz) => {
-        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
-        const vis = (e) => !!(e && e.offsetParent);
-        for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
-          for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
-            const cells = [...tr.querySelectorAll('td,th')];
-            if (!cells.length) continue;
-            if (norm(cells[0]) === sz) {
-              tr.scrollIntoView({ block: 'center' });
-              return true;
-            }
-          }
-        }
-        return false;
-      }, size)
-      .catch(() => {});
-    await sleep(450);
-
-    const pos = await page
-      .evaluate((sz) => {
-        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
-        const vis = (e) => !!(e && e.offsetParent);
-        for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
-          for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
-            const cells = [...tr.querySelectorAll('td,th')];
-            if (!cells.length) continue;
-            if (norm(cells[0]) !== sz) continue;
-            const inputs = cells
-              .flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox'));
-            if (!inputs.length) return { ok: false, where: 'no_inputs', n: 0, row: sz };
-            return {
-              ok: true,
-              row: sz,
-              n: inputs.length,
-              pos: inputs.map((inp) => {
-                const r = inp.getBoundingClientRect();
-                return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-              }),
-            };
-          }
-        }
-        return { ok: false, where: 'row_not_found', sz };
-      }, size)
-      .catch((e) => ({ ok: false, where: 'throw', err: String(e && e.message) }));
-
-    if (!pos || !pos.ok) {
-      out.missed.push({ size, why: pos && pos.where });
+    // 先读一行的框数
+    const probe = await cellPos(size, 0);
+    if (!probe) {
+      out.missed.push({ size, why: 'row_not_found' });
       continue;
     }
-
-    // 拆区间：'150-160' → ['150','160']
-    const split = (x) => String(x || '').split(/[-~\uff5e]/).map((s) => s.trim()).filter(Boolean);
+    await sleep(400);
     const hs = split(v.h);
     const ws = split(v.w);
-    // 按框数分流：4 个 = 身高起/止 + 体重起/止；2 个 = 身高/体重（单值）
     let vals;
-    if (pos.n >= 4) {
-      vals = [hs[0] || '', hs[1] || hs[0] || '', ws[0] || '', ws[1] || ws[0] || ''];
-    } else if (pos.n === 3) {
-      vals = [String(v.h || ''), String(v.w || ''), ''];
-    } else {
-      vals = [hs.join('-'), ws.join('-')];
-    }
+    if (probe.n >= 4) vals = [hs[0] || '', hs[1] || hs[0] || '', ws[0] || '', ws[1] || ws[0] || ''];
+    else vals = [hs.join('-'), ws.join('-')];
 
-    // ★★ 滚动后行位置会变 → **每个框单独重新取坐标**
     for (let k = 0; k < vals.length; k++) {
       if (!vals[k]) continue;
-      const p = await page
-        .evaluate((a) => {
-          const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
-          const vis = (e) => !!(e && e.offsetParent);
-          for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
-            for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
-              const cells = [...tr.querySelectorAll('td,th')];
-              if (!cells.length) continue;
-              if (norm(cells[0]) !== a.sz) continue;
-              const inputs = cells
-                .flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox'));
-              const inp = inputs[a.k];
-              if (!inp) return null;
-              inp.scrollIntoView({ block: 'center' });
-              const r = inp.getBoundingClientRect();
-              return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-            }
-          }
-          return null;
-        }, { sz: size, k })
-        .catch(() => null);
+      const p = await cellPos(size, k);
       if (!p) continue;
       await page.mouse.click(p.x, p.y, { label: 'chart ' + size + ' #' + k }).catch(() => {});
       await sleep(150);
@@ -2287,58 +2208,36 @@ export async function fillSizeChart(page, chart) {
     out.filled.push(size);
   }
 
-  // 4) 回读：表格里已有值的行
+  // 5) 回读
   const back = await page
     .evaluate(() => {
       const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
       const vis = (e) => !!(e && e.offsetParent);
+      const tb = document.querySelector('[data-dsh-chart]');
+      if (!tb) return [];
       const got = [];
-      for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
-        for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
-          const cells = [...tr.querySelectorAll('td,th')];
-          if (!cells.length) continue;
-          const sz = norm(cells[0]);
-          if (!/^(S|M|L|XL|2XL|3XL|4XL|5XL|XXS|XS)$/.test(sz)) continue;
-          const vals = cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => String(i.value || '').trim())).filter(Boolean);
-          got.push({ size: sz, vals });
-        }
+      for (const tr of [...tb.querySelectorAll('tr')].filter(vis)) {
+        const cells = [...tr.querySelectorAll('td,th')];
+        if (cells.length < 2) continue;
+        const sz = norm(cells[0]);
+        if (!/^(XXS|XS|S|M|L|XL|2XL|3XL|4XL|5XL|6XL)$/.test(sz)) continue;
+        const vals = cells
+          .flatMap((c) => [...c.querySelectorAll('input')].filter(vis).filter((i) => i.type !== 'checkbox').map((i) => String(i.value || '').trim()))
+          .filter(Boolean);
+        got.push({ size: sz, vals });
       }
       return got;
     })
     .catch(() => []);
 
-  // ★ 诊断：把结果写文件（stdout 会被截断）
+  const _final = { ...out, ok: out.missed.length === 0, readback: back };
   try {
-    const diag = await page
-      .evaluate(() => {
-        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
-        const vis = (e) => !!(e && e.offsetParent);
-        const out = [];
-        for (const tb of [...document.querySelectorAll('table')].filter(vis)) {
-          const rows = [...tb.querySelectorAll('tr')].filter(vis).map((tr) => {
-            const cells = [...tr.querySelectorAll('td,th')];
-            return {
-              first: cells[0] ? norm(cells[0]).slice(0, 10) : '',
-              inputs: cells.flatMap((c) => [...c.querySelectorAll('input')].filter(vis).map((i) => String(i.value || ''))).slice(0, 4),
-            };
-          });
-          out.push({ rows: rows.slice(0, 10) });
-        }
-        return out;
-      })
-      .catch(() => []);
-    const _final = { ...out, ok: out.missed.length === 0, readback: back, tablesDiag: diag };
-    try {
-      const { writeFileSync } = await import('node:fs');
-      writeFileSync('D:/ego-pdd/_chart_result.json', JSON.stringify(_final, null, 2), 'utf8');
-    } catch (e) {}
-    return _final;
-  } catch (e) {
-    return { ...out, ok: out.missed.length === 0, readback: back };
-  }
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync('D:/ego-pdd/_chart_result.json', JSON.stringify(_final, null, 2), 'utf8');
+  } catch (e) {}
+  return _final;
 }
 
-/** 用户 2026-12-07 提供的中国码尺码表（已把斤换算成 kg） */
 export const SIZE_CHART_CN = {
   S: { h: '150-160', w: '35-42.5' },
   M: { h: '155-165', w: '42.5-50' },
@@ -3592,7 +3491,11 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
           for (const sz of _sz.filled) {
             if (_chartAll[sz]) _chart[sz] = _chartAll[sz];
           }
-          if (Object.keys(_chart).length) {
+          // ★ v1.2.3：尺码表自动填暂时**停用**（实测不稳：灰度表定位/懒渲染/坐标失效）
+          //   尺码区（勾 S/M/L/XL/2XL/3XL）已经可用；尺码表需要时用 CFG.sizeChartFill='1' 手动开启
+          if (String(CFG.sizeChartFill || '') !== '1') {
+            r.sizeChart = { skipped: 'disabled_by_default' };
+          } else if (Object.keys(_chart).length) {
             await sleep(1500);   // 等尺码表渲染
             const _ch = await fillSizeChart(page, _chart).catch((e) => ({ ok: false, err: String(e.message).slice(0, 90) }));
             console.log('[上架] ⑤d 尺码表 =', JSON.stringify(_ch).slice(0, 500));
