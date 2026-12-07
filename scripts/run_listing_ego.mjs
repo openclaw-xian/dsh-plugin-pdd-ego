@@ -9,7 +9,7 @@ import {
   log, sleep, connectShop, dismissOverlays, detectCategoryPage, openManualCategoryPicker, searchCategory,
   gotoUrl, clickText,
   goNextToForm, uploadMainImages, waitMainUploads, waitCategoryPickerReady, fillTitle, uploadZoneFast, readDetailZone, fillBrand,
-  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, ensureSpecTable, fillPageOnlyRequired, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
+  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, ensureSpecTable, fillPageOnlyRequired, dumpSizeZone, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
   uploadMissingPreviews, countPreviewCells, setRefPrice, validateForm, readImageCounters, uploadVideo, uploadWhiteBg,
   packagingLabelState, mainImagesState, clearZone, readAllSkuRows, makeStickyMapRow, getScrollMeta,
   checkDuplicate, validateSpecValues, repairSpecMatrix, cleanExtraDetails, openPublishPage, pathSuffixMatch,
@@ -467,6 +467,22 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
     }
   }
 
+
+  // ★ 临时诊断（服饰）：dump 尺码区结构，弄清「中国码 S/M/L/XL/2XL/3XL」怎么点
+  if (DIM_HAVE.includes("尺码") || (P.dimensions || []).includes("尺码")) {
+    const _sz = await dumpSizeZone(page).catch((e) => ({ err: String(e.message).slice(0, 80) }));
+    try {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync('D:/ego-pdd/_size_dump.json', JSON.stringify(_sz, null, 2), 'utf8');
+      console.log("[上架]", stamp(), "⑤d 尺码诊断已写入 D:/ego-pdd/_size_dump.json");
+    } catch (e) {}
+    console.log("[上架]", stamp(), "⑤d 尺码区诊断 =", JSON.stringify(_sz).slice(0, 3000));
+  }
+    // ★ 测试开关：CFG.stopAt === "5d" → 只测到规格区就停（不跑完整流程）
+    if (String(CFG.stopAt || "") === "5d") {
+      console.log("[上架]", stamp(), "⑤d ★ stopAt=5d → 到此为止，不继续跑");
+      process.exit(0);
+    }
 
   const builtin = await fillCatalogBuiltinZones(page, DIM_HAVE, DIM_HAVE_VALS, P.attributes || {}, CFG.builtinDecisions || {}, {
     checkboxValue: CFG.builtinCheckboxValue || "auto",   // 默认填值（填了平台会自动勾上）

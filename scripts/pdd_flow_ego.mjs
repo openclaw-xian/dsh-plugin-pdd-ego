@@ -1800,6 +1800,222 @@ export async function prefillDropdownsForRecon(page, { maxItems = 25 } = {}) {
   return done;
 }
 
+
+/**
+ * ★ 短期诊断：dump 尺码区的 DOM（tab / checkbox / placeholder）
+ *   用来查清楚「中国码 S/M/L/XL/2XL/3XL」在哪里、怎么点
+ */
+export async function dumpSizeZone(page) {
+  return page.evaluate(() => {
+    const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+    const vis = (e) => !!(e && e.offsetParent);
+    // 1) 找「尺码」label
+    const lab = [...document.querySelectorAll('div,span,label,td,th')].filter(
+      (e) => vis(e) && !e.children.length && /^\u5c3a\u7801$/.test(norm(e)),
+    )[0];
+    if (!lab) return { ok: false, where: 'no_label' };
+    // 2) 往父级走 3~8 层，取「第一个包含 checkbox 或 tab 的容器」
+    let block = lab;
+    let found = null;
+    for (let k = 1; k <= 8; k++) {
+      block = block.parentElement;
+      if (!block) break;
+      const cb = block.querySelectorAll('input[type="checkbox"]').length;
+      const tabs = block.querySelectorAll('[class*="tab"], [class*="Tab"]').length;
+      const txt = norm(block);
+      if (cb > 0 || tabs > 0 || /\u4e2d\u56fd\u7801|\u6b27\u7801|\u7f8e\u7801|\u901a\u7528/.test(txt)) {
+        found = { depth: k, cb, tabs, len: txt.length };
+        break;
+      }
+    }
+    if (!block) return { ok: false, where: 'no_parent' };
+    const t = norm(block);
+    // tab
+    const tabs = [...block.querySelectorAll('*')]
+      .filter((e) => vis(e) && !e.children.length && /^(\u901a\u7528|\u4e2d\u56fd\u7801|\u6b27\u7801|\u82f1\u7801|\u5fb7\u7801|\u7f8e\u7801|\u5747\u7801|\u65e5\u672c\u7801|\u97e9\u56fd\u7801)$/.test(norm(e)))
+      .map((e) => {
+        const r = e.getBoundingClientRect();
+        return { t: norm(e), x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), cls: String(e.className || '').slice(0, 40) };
+      });
+    // checkbox + 上下文
+    const cbs = [...block.querySelectorAll('input[type="checkbox"]')].filter(vis).map((cb) => {
+      let p = cb.closest('label,div,li,tr,span');
+      let txt = '';
+      for (let k = 0; k < 4 && p; k++) {
+        const x = norm(p);
+        if (x && x.length <= 30) {
+          txt = x;
+          break;
+        }
+        p = p.parentElement;
+      }
+      const r = cb.getBoundingClientRect();
+      return { text: txt, checked: !!cb.checked, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+    });
+    // 像尺码值的可点文本
+    const optLike = [...block.querySelectorAll('*')]
+      .filter((e) => vis(e) && !e.children.length)
+      .map((e) => norm(e))
+      .filter((x) => x && x.length <= 20 && /^(S|M|L|XL|XXL|2XL|3XL|4XL|5XL|\d{2,3}\/\d{2,3}[A-Z]?)$/.test(x));
+    // 输入框
+    const inputs = [...block.querySelectorAll('input')].filter(vis).map((e) => ({ ph: e.placeholder || '', type: e.type, ro: !!e.readOnly }));
+    return {
+      ok: true,
+      found,
+      depth: found ? found.depth : null,
+      textHead: t.slice(0, 300),
+      tabs,
+      checkboxCount: cbs.length,
+      checkboxes: cbs.slice(0, 40),
+      optionLike: [...new Set(optLike)].slice(0, 40),
+      inputs: inputs.slice(0, 10),
+    };
+  }).catch((e) => ({ ok: false, err: String(e && e.message) }));
+}
+
+
+
+/**
+ * ★★ 服饰类尺码区（用户 2026-12-07）：
+ *   结构：[radio: 中国码/通用/欧码/英码/德码/美码/均码] + [checkbox: XXS XS S M L XL 2XL 3XL 4XL 5XL 6XL]
+ *   做法：先点「中国码」radio → 等选项刷新 → 按文本勾选 S/M/L/XL/2XL/3XL → 回读
+ */
+export async function fillSizeZone(page, values, { template = '\u4e2d\u56fd\u7801' } = {}) {
+  const wants = (values || []).map((x) => String(x).trim()).filter(Boolean);
+  const out = { label: '\u5c3a\u7801', template, want: wants.length, picked: [], filled: [], missed: [] };
+  if (!wants.length) return { ...out, skipped: 'no_values' };
+
+  // 1) 找尺码区（从「尺码」label 往上 8 层找含 radio/checkbox 的容器）
+  const zone = await page
+    .evaluate(() => {
+      const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      const lab = [...document.querySelectorAll('div,span,label,td,th')].filter(
+        (e) => vis(e) && !e.children.length && /^\u5c3a\u7801$/.test(norm(e)),
+      )[0];
+      if (!lab) return null;
+      let b = lab;
+      for (let k = 1; k <= 8; k++) {
+        b = b.parentElement;
+        if (!b) break;
+        if (b.querySelectorAll('input[type="checkbox"]').length > 0) break;
+      }
+      if (!b) return null;
+      b.scrollIntoView({ block: 'center' });
+      const radios = [...b.querySelectorAll('input[type="radio"]')].filter(vis).map((r, i) => {
+        let p = r.closest('label,div,span,li');
+        let txt = '';
+        for (let k = 0; k < 4 && p; k++) {
+          const x = norm(p);
+          if (x && x.length <= 12) {
+            txt = x;
+            break;
+          }
+          p = p.parentElement;
+        }
+        const rc = r.getBoundingClientRect();
+        return { i, text: txt, checked: !!r.checked, x: Math.round(rc.x + rc.width / 2), y: Math.round(rc.y + rc.height / 2) };
+      });
+      return { radios };
+    })
+    .catch(() => null);
+
+  if (!zone) return { ...out, ok: false, reason: 'size_zone_not_found' };
+
+  // 2) 点目标模板 radio（已选就跳过）
+  const tgt = (zone.radios || []).find((r) => r.text === template);
+  if (tgt && !tgt.checked) {
+    await page.mouse.click(tgt.x, tgt.y, { label: 'size-template ' + template }).catch(() => {});
+    await sleep(900);
+    out.picked.push(template);
+  } else if (tgt && tgt.checked) {
+    out.picked.push(template + '(already)');
+  }
+
+  // 3) 勾选尺码 checkbox（按文本精确匹配，排除「全选」）
+  for (const v of wants) {
+    const hit = await page
+      .evaluate((want) => {
+        const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const lab = [...document.querySelectorAll('div,span,label,td,th')].filter(
+          (e) => vis(e) && !e.children.length && /^\u5c3a\u7801$/.test(norm(e)),
+        )[0];
+        if (!lab) return null;
+        let b = lab;
+        for (let k = 1; k <= 8; k++) {
+          b = b.parentElement;
+          if (!b) break;
+          if (b.querySelectorAll('input[type="checkbox"]').length > 0) break;
+        }
+        if (!b) return null;
+        const cbs = [...b.querySelectorAll('input[type="checkbox"]')].filter(vis);
+        for (const cb of cbs) {
+          let p = cb.closest('label,div,li,tr,span');
+          let txt = '';
+          for (let k = 0; k < 4 && p; k++) {
+            const x = norm(p);
+            if (x && x.length <= 12) {
+              txt = x;
+              break;
+            }
+            p = p.parentElement;
+          }
+          if (txt === want) {
+            const rc = cb.getBoundingClientRect();
+            return { x: Math.round(rc.x + rc.width / 2), y: Math.round(rc.y + rc.height / 2), checked: !!cb.checked, text: txt };
+          }
+        }
+        return null;
+      }, v)
+      .catch(() => null);
+    if (!hit) {
+      out.missed.push(v);
+      continue;
+    }
+    if (!hit.checked) {
+      await page.mouse.click(hit.x, hit.y, { label: 'size-pick ' + v }).catch(() => {});
+      await sleep(350);
+    }
+    out.filled.push(v);
+  }
+
+  // 4) 回读：已勾的尺码文本
+  const back = await page
+    .evaluate(() => {
+      const norm = (e) => ((e && (e.innerText || e.textContent)) || '').replace(/\s+/g, ' ').trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      const lab = [...document.querySelectorAll('div,span,label,td,th')].filter(
+        (e) => vis(e) && !e.children.length && /^\u5c3a\u7801$/.test(norm(e)),
+      )[0];
+      if (!lab) return [];
+      let b = lab;
+      for (let k = 1; k <= 8; k++) {
+        b = b.parentElement;
+        if (!b) break;
+        if (b.querySelectorAll('input[type="checkbox"]').length > 0) break;
+      }
+      if (!b) return [];
+      const got = [];
+      for (const cb of [...b.querySelectorAll('input[type="checkbox"]')].filter(vis)) {
+        if (!cb.checked) continue;
+        let p = cb.closest('label,div,li,tr,span');
+        for (let k = 0; k < 4 && p; k++) {
+          const x = norm(p);
+          if (x && x.length <= 12) {
+            got.push(x);
+            break;
+          }
+          p = p.parentElement;
+        }
+      }
+      return got;
+    })
+    .catch(() => []);
+
+  return { ...out, ok: out.missed.length === 0, checked: back };
+}
+
 /** 打开发布页（直接访问 → 列表入口兜底 → 已进表单识别） */
 export async function openPublishPage(task, page, { timeoutMs = 60000 } = {}) {
   const readyCheck = async (pg) =>
@@ -3028,13 +3244,25 @@ export async function fillCatalogBuiltinZones(page, dimNames, dimValues, attribu
     const values = (dimValues[i] || []).map(String);
     // ★ 服装类尺码（2026-12-04）：有 checkbox 就**先试勾选**，
     //   勾上了就用它（尺码的 placeholder 是「未使用模板」，不能据此判断走文本路径）
-    const r = zone.checkbox > 0
-      ? await (async () => {
-          const _cbz = await fillCheckboxZone(zone, values).catch(() => null);
-          if (_cbz && Array.isArray(_cbz.filled) && _cbz.filled.length) return _cbz;
-          return await fillTextZone(zone, values);
-        })()
-      : await fillTextZone(zone, values);
+    // ★★ 服装类尺码（用户 2026-12-07）：先点「中国码」radio → 再勾 S/M/L/XL/2XL/3XL
+    //   结构：radio（模板）+ checkbox（尺码值），和厚度/净含量那种「勾选+数字框」不同
+    let r = null;
+    if (/^\u5c3a\u7801$/.test(String(zone.label || '').trim()) || /\u5c3a\u7801/.test(String(dim || ''))) {
+      const _sz = await fillSizeZone(page, values, { template: opts.sizeTemplate || '\u4e2d\u56fd\u7801' }).catch((e) => ({ ok: false, err: String(e.message).slice(0, 90) }));
+      console.log('[上架] ⑤d 尺码区 =', JSON.stringify(_sz).slice(0, 400));
+      if (_sz && Array.isArray(_sz.filled) && _sz.filled.length) {
+        r = { mode: 'size_zone', filled: _sz.filled, want: values.length, checked: _sz.checked };
+      }
+    }
+    if (!r) {
+      r = zone.checkbox > 0
+        ? await (async () => {
+            const _cbz = await fillCheckboxZone(zone, values).catch(() => null);
+            if (_cbz && Array.isArray(_cbz.filled) && _cbz.filled.length) return _cbz;
+            return await fillTextZone(zone, values);
+          })()
+        : await fillTextZone(zone, values);
+    }
     out.filled[String(dim)] = { label: zone.label, ...r };
   }
 
