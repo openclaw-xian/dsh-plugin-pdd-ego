@@ -681,6 +681,29 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
 
   fr.wallMs = Date.now() - t7;
   console.log("[上架]", stamp(), "⑦ 填值 =", JSON.stringify(fr), "| 库存合计=" + fr.stockSum + "/" + fr.expected);
+  // ★ 验证：⑦ 之后尺码表有没有被 SKU 填写污染
+  try {
+    const _chartAfter = await page.evaluate(() => {
+      const norm = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      const tb = document.querySelector("[data-dsh-chart]");
+      if (!tb) return { err: "chart_table_gone" };
+      const rows = [];
+      for (const tr of [...tb.querySelectorAll("tr")].filter(vis)) {
+        const cells = [...tr.querySelectorAll("td,th")];
+        if (cells.length < 2) continue;
+        const sz = norm(cells[0]);
+        if (!/^(XXS|XS|S|M|L|XL|2XL|3XL|4XL|5XL|6XL)$/.test(sz)) continue;
+        const vals = cells.flatMap((c) => [...c.querySelectorAll("input")].filter(vis).filter((i) => i.type !== "checkbox").map((i) => String(i.value || "").trim())).filter(Boolean);
+        rows.push({ size: sz, vals });
+      }
+      return { rows };
+    }).catch((e) => ({ err: String(e.message) }));
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync('D:/ego-pdd/_chart_after7.json', JSON.stringify(_chartAfter, null, 2), 'utf8');
+    console.log("[上架]", stamp(), "⑦ 之后尺码表 =", JSON.stringify((_chartAfter || {}).rows || _chartAfter).slice(0, 300));
+  } catch (e) {}
+
   await shot("⑦ 填值");
 
   // ⑧ 预览图 + ⑧b 正向核验

@@ -3015,7 +3015,7 @@ export async function readSpecGroups(page, dimNames) {
       type2: t2 ? t2.value : null,
       typeNames,
       groups: [g1, g2],
-      rows: [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent).length,
+      rows: [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent).length,
     };
   }, Array.isArray(dimNames) ? dimNames : null);
 }
@@ -3787,7 +3787,7 @@ export async function countMatrixKeys(page, dimNames, dimValues) {
       ({ D0, D1, T1, stickyIn }) => {
         let sticky = stickyIn;
         const out = [];
-        for (const tr of [...document.querySelectorAll("tbody tr")]) {
+        for (const tr of [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]"))) {
           const text = (tr.textContent || "").replace(/\s+/g, " ").trim();
           for (const v of D0) {
           if (text.includes(v)) { sticky = v; break; }
@@ -4029,7 +4029,7 @@ export async function fillSkuRowsCDP(page, P, { rounds = 2, step = 120, pauseMs 
     let writes = 0;
     let sticky = "";
     const stepFn = () => {
-      for (const tr of [...document.querySelectorAll("tbody tr")]) {
+      for (const tr of [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]"))) {
         const text = (tr.textContent || "").replace(/\s+/g, " ").trim();
         const _tds0 = [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim());
         for (const v of D0) {
@@ -4179,7 +4179,7 @@ export async function fillSkuRowsCDP(page, P, { rounds = 2, step = 120, pauseMs 
       try {
         const hr = [...document.querySelectorAll("tr")].find((r) => /库存/.test(r.innerText || "") && /拼单价/.test(r.innerText || ""));
         const hc = hr ? [...hr.children] : [];
-        const ftr = [...document.querySelectorAll("tbody tr")].find((t) => t.offsetParent);
+        const ftr = [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).find((t) => t.offsetParent);
         const tds = ftr ? [...ftr.children].filter((x) => x.tagName === "TD") : [];
         return {
           colIdx: stepFn.colIdx || null,
@@ -4207,7 +4207,7 @@ export async function fillSkuRowsCDP(page, P, { rounds = 2, step = 120, pauseMs 
 export async function clearSkuStocksCDP(page) {
   const FN = `() => {
     let n = 0;
-    for (const tr of [...document.querySelectorAll("tbody tr")]) {
+    for (const tr of [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]"))) {
       const inputs = [...tr.querySelectorAll('input[placeholder="请输入"]')].filter((e) => e.offsetParent);
       if (inputs.length !== 4) continue;
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
@@ -4330,7 +4330,7 @@ export function makeStickyMapRow(dimNames, skuByKey) {
 
 /** 跨滚动窗口读全表（插件互等价实现；Node 侧循环更稳） */
 export async function readAllSkuRows(page, { rowFilter = null, mapRow = null, step = 220, pauseMs = 200, expectedRows = 0 } = {}) {
-  const domRows = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent).length);
+  const domRows = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent).length);
   const plainTable = expectedRows > 0 && domRows >= expectedRows;
   const meta = await getScrollMeta(page);
   const seen = new Map();
@@ -4347,7 +4347,7 @@ export async function readAllSkuRows(page, { rowFilter = null, mapRow = null, st
     await scrollTopTo(page, st, meta.depth);
     await sleep(pauseMs);
     const rows = await page.evaluate(() => {
-      return [...document.querySelectorAll("tbody tr")]
+      return [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]"))
         .filter((tr) => tr.offsetParent)
         .map((tr) => {
           const vals = [...tr.querySelectorAll('input[placeholder="请输入"]')].filter((e) => e.offsetParent).map((e) => e.value);
@@ -4448,7 +4448,7 @@ export async function fillSkuRowsAndVerify(page, P, { rounds = 2, step = 160, pa
   // 读当前窗口内所有行的文本 + 4 个输入框的「当前值」（不写，避免压死渲染器）
   const readWindow = async () =>
     page.evaluate(() => {
-      return [...document.querySelectorAll("tbody tr")].map((tr, i) => {
+      return [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).map((tr, i) => {
         const inputs = [...tr.querySelectorAll('input[placeholder="请输入"]')].filter((e) => e.offsetParent).slice(0, 4);
         return {
           i,
@@ -4487,7 +4487,7 @@ export async function fillSkuRowsAndVerify(page, P, { rounds = 2, step = 160, pa
     const seen = new Map();
     let writes = 0;
     let sticky = "";
-    const domRows = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent).length);
+    const domRows = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent).length);
     const plain = domRows >= skus.length;
     const maxSh = plain ? 0 : meta.maxSh + 600;
     const adapt = Math.max(step, Math.ceil(maxSh / 36));
@@ -4635,11 +4635,11 @@ export async function uploadMissingPreviews(page, P, { colorToFile = {}, preview
       await scrollTopTo(page, st, m2.depth);
       await sleep(50);
 
-      const n = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent).length);
+      const n = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent).length);
       for (let i = 0; i < n; i++) {
         // ① 现取该行（打标记，等价于 Playwright locator.nth(i)）
         const row = await page.evaluate((idx) => {
-          const trs = [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent);
+          const trs = [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent);
           const tr = trs[idx];
           if (!tr) return null;
           tr.setAttribute("data-row", "r" + idx);
@@ -4714,7 +4714,7 @@ export async function uploadMissingPreviews(page, P, { colorToFile = {}, preview
         // ③ 兜底：点该行「本地上传」走 filechooser（插件同款 fallback）
         if (!uploaded) {
           const upPos = await page.evaluate((idx) => {
-            const trs = [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent);
+            const trs = [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent);
             const tr = trs[idx];
             if (!tr) return null;
             const hit = [...tr.querySelectorAll("*")].find(
@@ -4733,7 +4733,7 @@ export async function uploadMissingPreviews(page, P, { colorToFile = {}, preview
               await ch.setFiles([file]);
               await sleep(600);
               const ok = await page.evaluate((idx) => {
-                const trs = [...document.querySelectorAll("tbody tr")].filter((t) => t.offsetParent);
+                const trs = [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent);
                 const tr = trs[idx];
                 return (() => {
   const cell = tr ? ((() => {
@@ -4972,7 +4972,7 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
     const dim1 = chips.filter((c) => !(t2i >= 0 && all.indexOf(c) > t2i)).map((c) => c.value).filter(Boolean);
     const dim2 = chips.filter((c) => t2i >= 0 && all.indexOf(c) > t2i).map((c) => c.value).filter(Boolean);
 
-    const trs = [...document.querySelectorAll("tbody tr")].filter(vis);
+    const trs = [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter(vis);
     const rows = trs.map((tr) => {
       const vals = [...tr.querySelectorAll("input")].filter((i) => i.type !== "file").map((i) => i.value);
       const td = (() => {
