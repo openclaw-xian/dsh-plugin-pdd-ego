@@ -2054,8 +2054,6 @@ export async function fillSizeZone(page, values, { template = '\u4e2d\u56fd\u780
         };
       })
       .catch((e) => ({ err: String(e && e.message) }));
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync('D:/ego-pdd/_after_size.json', JSON.stringify(_pg, null, 2), 'utf8');
     console.log('[上架] ⑤d 勾完码数后 hasChart =', _pg && _pg.hasChartWord, '| tables =', (_pg && _pg.tables || []).length);
   } catch (e) {}
 
@@ -2189,8 +2187,6 @@ export async function fillSizeChart(page, chart) {
 
   // ★ 诊断：dump 尺码表实际行结构
   try {
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync('D:/ego-pdd/_chart_rows.json', JSON.stringify(found, null, 2), 'utf8');
   } catch (e) {}
 
   // 2) 滚到尺码表
@@ -2318,8 +2314,6 @@ export async function fillSizeChart(page, chart) {
 
   const _final = { ...out, ok: out.missed.length === 0, readback: back };
   try {
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync('D:/ego-pdd/_chart_result.json', JSON.stringify(_final, null, 2), 'utf8');
   } catch (e) {}
   return _final;
 }

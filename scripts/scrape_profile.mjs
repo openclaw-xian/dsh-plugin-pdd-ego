@@ -1,12 +1,14 @@
 // scrape_profile.mjs —— 类目侦察：给 space + 类目路径 → 输出 category-profile.json
-// 用法：ego-browser nodejs -e "globalThis.__PROFILE={spaceId,cat,keyword,withOptions,out}; await import('file:///D:/ego-pdd/scrape_profile.mjs')"
-import * as flow from 'file:///D:/dsh-plugins/dsh-plugin-pdd-ego/scripts/pdd_flow_ego.mjs';
+// 用法：ego-browser nodejs -e "globalThis.__PROFILE={spaceId,cat,keyword,withOptions,out,img}; await import('file:///<本插件>/scripts/scrape_profile.mjs')"
+import * as flow from './pdd_flow_ego.mjs';
 import { existsSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { createHash } from 'node:crypto';
 
 const CFG = globalThis.__PROFILE || {};
 // ★ B14：space 0 是合法 id，不能被 `|| 15` 吞掉（旧写法会把 space 0 静默替换成 15）
-const SPACE = CFG.spaceId != null && String(CFG.spaceId).trim() !== '' ? Number(CFG.spaceId) : 15;
+const SPACE = CFG.spaceId != null && String(CFG.spaceId).trim() !== '' ? Number(CFG.spaceId) : 0;
 const CAT = String(CFG.cat || '居家布艺 > 地毯 > 酒店地毯/商用地毯/户外地毯/办公地毯');
 // ★ C2（报告 2026-12-04）：只给叶子名（如 "墙贴"）无法唯一定位类目 → 直接报错，不进流程
 {
@@ -22,21 +24,26 @@ const CAT = String(CFG.cat || '居家布艺 > 地毯 > 酒店地毯/商用地毯
 }
 const KEYWORD = String(CFG.keyword || '');
 const WITH_OPTIONS = CFG.withOptions !== false;
-const OUT_DIR = String(CFG.out || 'D:/ego-pdd/category-profiles');
+const OUT_DIR = String(CFG.out || path.join(os.homedir(), 'ego-pdd', 'category-profiles'));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 临时主图（只用于走到表单）
 let img = null;
-for (const d of [
-  'D:/上架素材/拼多多发布/地毯-店1-链1/work/main',
-  'D:/上架素材/拼多多发布/地毯-店1-链2/work/main',
-]) {
-  if (!existsSync(d)) continue;
-  const f = readdirSync(d).filter((x) => /\.(jpg|jpeg|png)$/i.test(x)).sort()[0];
-  if (f) { img = d + '/' + f; break; }
+// ★ 不再写死本机路径：优先 CFG.img（单张），其次 CFG.imgDir（目录里取第一张）
+if (CFG.img) img = String(CFG.img);
+if (!img && CFG.imgDir) {
+  const d = String(CFG.imgDir);
+  if (existsSync(d)) {
+    const f = readdirSync(d).filter((x) => /\.(jpg|jpeg|png)$/i.test(x)).sort()[0];
+    if (f) img = path.join(d, f);
+  }
 }
-if (!img) throw new Error('找不到临时主图（用于进表单）');
+if (!img) {
+  throw new Error(
+    '找不到临时主图（用于进表单）：请传 globalThis.__PROFILE.img=<图片绝对路径> 或 imgDir=<图片目录>',
+  );
+}
 
 const task = await claimTaskSpace(SPACE).catch(() => takeOverTaskSpace(SPACE));
 const tabs = await task.tabs();

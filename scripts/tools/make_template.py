@@ -13,7 +13,7 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.workbook.defined_name import DefinedName
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else r'D:\上架素材\拼多多发布'
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
 ROOT = os.path.join(OUT, '素材包模板')
 os.makedirs(ROOT, exist_ok=True)
 

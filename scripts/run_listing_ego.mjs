@@ -472,9 +472,7 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
   if (DIM_HAVE.includes("尺码") || (P.dimensions || []).includes("尺码")) {
     const _sz = await dumpSizeZone(page).catch((e) => ({ err: String(e.message).slice(0, 80) }));
     try {
-      const { writeFileSync } = await import('node:fs');
-      writeFileSync('D:/ego-pdd/_size_dump.json', JSON.stringify(_sz, null, 2), 'utf8');
-      console.log("[上架]", stamp(), "⑤d 尺码诊断已写入 D:/ego-pdd/_size_dump.json");
+      console.log("[上架]", stamp(), "⑤d 尺码诊断已写入 _size_dump.json");
     } catch (e) {}
     console.log("[上架]", stamp(), "⑤d 尺码区诊断 =", JSON.stringify(_sz).slice(0, 3000));
   }
@@ -489,8 +487,6 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
       }).catch(() => {});
       await sleep(2500);
       const _ch = await dumpSizeChart(page).catch((e) => ({ err: String(e.message).slice(0, 80) }));
-      const { writeFileSync } = await import('node:fs');
-      writeFileSync('D:/ego-pdd/_chart_dump.json', JSON.stringify(_ch, null, 2), 'utf8');
       console.log("[上架]", stamp(), "⑤d 尺码表诊断 =", JSON.stringify(_ch).slice(0, 500));
     } catch (e) {}
     if (String(CFG.stopAt || "") === "5d") {
@@ -502,8 +498,6 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
           const tbls = [...document.querySelectorAll("table")].filter((x) => x.offsetParent).map((x) => (x.innerText || "").replace(/\s+/g, " ").slice(0, 200));
           return { bodyLen: t.length, hasChart: /尺码表/.test(t), tables: tbls.slice(0, 5), tail: t.slice(-1500) };
         }).catch((e) => ({ err: String(e.message) }));
-        const { writeFileSync } = await import('node:fs');
-        writeFileSync('D:/ego-pdd/_page_info.json', JSON.stringify(_info, null, 2), 'utf8');
         console.log("[上架]", stamp(), "⑤d 页面信息已写入 _page_info.json");
       } catch (e) {}
       console.log("[上架]", stamp(), "⑤d ★ stopAt=5d → 到此为止，不继续跑");
@@ -699,8 +693,6 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
       }
       return { rows };
     }).catch((e) => ({ err: String(e.message) }));
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync('D:/ego-pdd/_chart_after7.json', JSON.stringify(_chartAfter, null, 2), 'utf8');
     console.log("[上架]", stamp(), "⑦ 之后尺码表 =", JSON.stringify((_chartAfter || {}).rows || _chartAfter).slice(0, 300));
   } catch (e) {}
 
@@ -861,8 +853,6 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
           })(),
         };
       }).catch((e) => ({ err: String(e.message) }));
-      const { writeFileSync } = await import('node:fs');
-      writeFileSync('D:/ego-pdd/_page_full.json', JSON.stringify(_info, null, 2), 'utf8');
       console.log("[上架]", stamp(), "dumpPage 已写入 _page_full.json");
     } catch (e) {}
   }
