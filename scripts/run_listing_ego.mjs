@@ -726,7 +726,12 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
 
   // ⑨ 参考价
   // ⑨c 满件折扣（默认 9.9 折；可配 fullDiscount / fullDiscountPieces）
-  const FD = CFG.fullDiscount === false ? null : Number(CFG.fullDiscount || 9.9);
+  // ★★ P2-14（问题报告 2026-12-08）：**默认关闭**。
+  //   原默认 9.9 折（满 2 件）会直接改成交价（实测 29.9 → 29.60），
+  //   属于「隐式改价」，且「上架前必问 6 项」里没有它。
+  //   要开必须**显式**传 fullDiscount（如 9.9）。
+  const _fdRaw = CFG.fullDiscount;
+  const FD = _fdRaw === undefined || _fdRaw === null || _fdRaw === false ? null : Number(_fdRaw);
   if (FD) {
     const fd = await fillFullDiscount(page, FD, { pieces: Number(CFG.fullDiscountPieces || 2) }).catch((e) => ({ ok: false, err: String(e.message).slice(0, 80) }));
     console.log("[上架]", stamp(), "⑨c 满件折扣 =", JSON.stringify(fd));

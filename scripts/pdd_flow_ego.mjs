@@ -393,6 +393,20 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
           // 只要最小的那个（避免点到整个容器）
           return ![...e.children].some((c) => n(c).includes(leaf));
         });
+        // ★★ P0-1（问题报告 2026-12-08）：叶子名是子串的兄弟类目会被误选
+        //   （「墙贴」⊂「背景墙贴」、「墙贴」⊂「软包墙贴」、「墙贴」⊂「儿童玩具墙贴」）
+        //   实测：目标「墙贴」被改成「背景墙贴」，重试也不行 → category_mismatch_on_form_after_retry
+        //   修法：按「卡片路径 vs 目标路径」的重合度排序，不取第一个子串命中项
+        const _normPath = (x) => String(x || '').replace(/\s*>\s*/g, '>').replace(/\s+/g, '');
+        const wantNorm = _normPath(wantCat);
+        const _score = (x) => {
+          const sn = _normPath(x);
+          if (sn === wantNorm) return 0;          // 完全相等
+          if (wantNorm.endsWith(sn)) return 1;    // 目标路径的后缀
+          if (sn.endsWith(leaf)) return 2;        // 仅叶子同名
+          return 3;
+        };
+        cands.sort((a, b) => _score(n(a)) - _score(n(b)) || n(a).length - n(b).length);
         const el = cands[0];
         if (!el) return { found: false, leaf };
         el.scrollIntoView({ block: 'center' });
@@ -1132,9 +1146,32 @@ export async function readAttr(page, label) {
     for (const n of nodes) {
       const l = norm(n.querySelector("label")?.innerText || "").replace(/^重要\s*/, "");
       if (l !== lab) continue;
+      // ★★ P0-3（问题报告 2026-12-08）：**可见的已选文案优先，不能先信 input.value**
+      //   原写法 `return (inp && inp.value) || sv || ""` 会假成功：
+      //   受控组件被 React 重置后，input.value 仍可能是写入值，
+      //   但页面渲染出来的「已选文案」是空的→ 日志说 ok:true、页面还是「请选择」
+      //   实测：中层厚度 = {"value":"2.00","got":"2.00","ok":true} 但 ⑩ validateForm 报 attr_中层厚度: (空)
+      //
+      //   1) 优先：已选文案（selectValue / tag / 选中项）
+      const sv = norm(
+        [...n.querySelectorAll('[class*="selectValue"], [class*="tag"], [class*="Tag"], [class*="selected"]')]
+          .map((e) => e.innerText)
+          .join(" "),
+      );
+      if (sv) return sv;
+      //   2) 其次：input.value（但排除 placeholder 占位、只读空值）
       const inp = n.querySelector("input");
-      const sv = norm([...n.querySelectorAll('[class*="selectValue"]')].map((e) => e.innerText).join(" "));
-      return (inp && inp.value) || sv || "";
+      if (inp) {
+        const iv = String(inp.value || "").trim();
+        const ph = String(inp.placeholder || "").trim();
+        if (iv && iv !== ph && iv !== "请选择" && iv !== "请输入") return iv;
+      }
+      //   3) 最后：整个 form-item 的可见文本（去掉 label）—— 仍是空/占位就返回 ""
+      const labTxt = norm(n.querySelector("label")?.innerText || "");
+      const full = norm(n.innerText || "");
+      const rest = norm(full.replace(labTxt, ""));
+      if (rest && rest !== "请选择" && rest !== "请输入" && rest !== "重要") return rest;
+      return "";
     }
     return null;
   }, label);
@@ -1144,6 +1181,10 @@ export async function readAttr(page, label) {
 export async function applyAttributesByCandidates(page, attrs) {
   const results = [];
   const needReview = [];
+  // ★★ P1-12（问题报告 2026-12-08）：页面根本没有这个属性行的，不算「没填完」
+  //   实测：「商品名称」在墙贴类目不存在（validateForm 也说「跳过」），
+  //   但每轮都进 needReview → 交付时容易误判成「没填完」
+  const skippedNotOnPage = [];
   for (const [label, arr] of Object.entries(attrs || {})) {
     const value = String((arr && arr[0]) ?? "");
     if (!value) continue;
@@ -1151,6 +1192,7 @@ export async function applyAttributesByCandidates(page, attrs) {
     let how = "datapack";
     let lastGot = null;
     let clicked = { ok: false };
+    let notOnPage = false;   // ★ P1-12：页面没有这个属性行
 
     for (let attempt = 1; attempt <= 3 && !ok; attempt++) {
       const pos = await page.evaluate((lab) => {
@@ -1166,7 +1208,11 @@ export async function applyAttributesByCandidates(page, attrs) {
         }
         return null;
       }, label);
-      if (!pos) { lastGot = null; break; }
+      if (!pos) {
+        notOnPage = true;   // ★ P1-12
+        lastGot = null;
+        break;
+      }
       await page.mouse.click(pos.x, pos.y, { label: "open " + label });
       // 首次按原逻辑选；若失败（长列表类目如「适用场景」），第 2 次起先输入关键字过滤
       if (attempt > 1) {
@@ -1347,12 +1393,21 @@ export async function applyAttributesByCandidates(page, attrs) {
     }
 
     const r = { label, value, got: lastGot, ok, how: ok ? how : "failed" };
-    if (!ok) r.options = await readDropdownOptions(page).catch(() => []);
+    if (!ok) {
+      // ★ P1-11：新返回 {options, scoped}
+      const _opts = await readDropdownOptions(page).catch(() => ({ options: [], scoped: false }));
+      r.options = (_opts && _opts.options) || [];
+      r.optionsScoped = !!(_opts && _opts.scoped);
+    }
     results.push(r);
-    if (!ok) needReview.push(r);
+    if (!ok) {
+      // ★ P1-12：页面无此属性 → skipped（不报噪音）
+      if (notOnPage) skippedNotOnPage.push(r);
+      else needReview.push(r);
+    }
     log("⑤ 属性 " + label + " =", JSON.stringify(r));
   }
-  return { ok: needReview.length === 0, results, needReview };
+  return { ok: needReview.length === 0, results, needReview, skippedNotOnPage };
 }
 
 /** 满件折扣（满N件 X 折）：定位 label → 同行数字输入 → 写值 → 回读 */
@@ -2918,15 +2973,39 @@ export async function cleanExtraDetails(page, expectCount, { max = 40 } = {}) {
 export async function readDropdownOptions(page) {
   return page
     .evaluate(() => {
-      const out = [];
-      document.querySelectorAll('li, [class*=option], [class*=Option], [role=option]').forEach((e) => {
-        if (!e.offsetParent) return;
-        const t = (e.textContent || "").replace(/\s+/g, " ").trim();
-        if (t && t.length < 24) out.push(t);
-      });
-      return [...new Set(out)].slice(0, 60);
+      const norm = (x) => (x || '').replace(/\s+/g, ' ').trim();
+      const vis = (e) => !!(e && e.offsetParent);
+      // ★★ P1-11（问题报告 2026-12-08）：**只在浮层容器里取**，不能全局采集
+      //   实测：「商品名称」失败时的 options 里混进了
+      //   「普通商品/非二手/非定制/非预售/新疆西藏收费默认模板/祁讯」
+      //   —— 那是商品类型/二手/预售/运费模板/品牌下拉的文案
+      const PANEL_SEL =
+        '[class*="dropdownPanel"], [class*="DropdownPanel"], [class*="popover"], [class*="Popover"], [class*="popper"], [class*="Popper"], [class*="cIL_item"]';
+      const panels = [...document.querySelectorAll(PANEL_SEL)].filter(vis);
+      let scope = null;
+      let best = 0;
+      for (const p of panels) {
+        const n = p.querySelectorAll('li, [class*="option"], [class*="Option"], [role="option"]').length;
+        if (n > best) {
+          best = n;
+          scope = p;
+        }
+      }
+      const collect = (root) => {
+        const out = [];
+        (root || document).querySelectorAll('li, [class*=option], [class*=Option], [role=option]').forEach((e) => {
+          if (!vis(e)) return;
+          const t = norm(e.textContent);
+          if (t && t.length < 24) out.push(t);
+        });
+        return out;
+      };
+      const inPanel = scope ? collect(scope) : [];
+      if (inPanel.length) return { options: [...new Set(inPanel)].slice(0, 60), scoped: true };
+      // 没找到浮层 → 回退全局，但标 scoped:false，调用方能看出可能不准
+      return { options: [...new Set(collect(document))].slice(0, 60), scoped: false };
     })
-    .catch(() => []);
+    .catch(() => ({ options: [], scoped: false }));
 }
 
 /**
@@ -5321,8 +5400,16 @@ export async function pickAttrByCandidates(page, label, candidates) {
     tried.push({ value: v, ok: r.ok, got: r.got });
     if (r.ok) return { label, ok: true, value: v, got: r.got, tried };
   }
-  const options = await readDropdownOptions(page);
-  return { label, ok: false, tried, options, reason: "no_candidate_matched" };
+  // ★ P1-11：readDropdownOptions 现在返回 {options, scoped}
+  const _opts2 = await readDropdownOptions(page).catch(() => ({ options: [], scoped: false }));
+  return {
+    label,
+    ok: false,
+    tried,
+    options: (_opts2 && _opts2.options) || [],
+    optionsScoped: !!(_opts2 && _opts2.scoped),
+    reason: 'no_candidate_matched',
+  };
 }
 
 /** 插件 readZoneCounter / zoneByCounter 语义：按区域关键词读「已上传 N/M」 */
@@ -6132,8 +6219,39 @@ return { ok: !!d, mode: "default", value: d || "" };
 }
 
 export async function listFreightTemplates(page, { timeoutMs = 15000 } = {}) {
+  // ★★ P1-7（问题报告 2026-12-08）：先确认在发品页。
+  //   原来不检查，在商品编辑页（goods_detail）上调会报「no_other_label」，
+  //   而 pdd_ego_probe_shop 对同一页又返回 hasFreight:true → 调用方无法判断到底是页面不对还是模板不对。
+  const _pg = await page
+    .evaluate(() => {
+      const u = String(location.href);
+      const t = (document.body.innerText || '').replace(/\s+/g, ' ');
+      const isAdd = /goods_add/i.test(u);
+      const isEdit = /goods_detail|goods_edit/i.test(u);
+      const hasFreightWord = /运费模板/.test(t);
+      return { url: u.slice(0, 120), isAdd, isEdit, hasFreightWord };
+    })
+    .catch(() => null);
+  if (!_pg || !_pg.isAdd) {
+    return {
+      ok: false,
+      reason: 'need_publish_page',
+      hint:
+        '当前不在发品页（需 goods_add）。' +
+        'page=' +
+        String((_pg && _pg.url) || '?') +
+        ' | url=' +
+        String((_pg && _pg.url) || '?') +
+        ' | isEdit=' +
+        String(!!(_pg && _pg.isEdit)) +
+        ' | 页面有「运费模板」字样=' +
+        String(!!(_pg && _pg.hasFreightWord)) +
+        '。请先进入发品表单（点开某个待发布商品）再查。',
+      page: _pg || null,
+    };
+  }
   const mode = await ensureFreightOtherMode(page);
-  if (!mode.ok) return { ok: false, reason: mode.reason || "no_select" };
+  if (!mode.ok) return { ok: false, reason: mode.reason || 'no_select', page: _pg };
 
   const pos = await page.evaluate(S(`return selCenter();`)).catch(() => null);
   if (!pos) return { ok: false, reason: "no_select_pos" };

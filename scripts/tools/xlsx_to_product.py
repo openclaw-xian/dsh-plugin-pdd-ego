@@ -227,6 +227,10 @@ def main():
         'stock': 9999,
         'dirs': {'main': main_dir, 'detail': detail_dir, 'sku': sku_dir},
         'rows': rows,
+        # ★★ P0-4/P0-5：把数据层的告警一直带到 product.json，否则「属性/单值列被丢弃」永远不可见
+        'warnings': d.get('warnings') or [],
+        'blocking_warnings': d.get('blocking_warnings') or [],
+        'single_value_dropped': d.get('single_value_dropped') or [],
     }
 
     os.makedirs(a.out, exist_ok=True)

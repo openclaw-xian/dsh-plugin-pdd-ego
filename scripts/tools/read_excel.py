@@ -238,6 +238,9 @@ def parse(path):
     except Exception:
         meta_key = {}
 
+    # ★ P0-5：被判为「单值」而不进矩阵的列（不能静默丢弃）
+    _dropped_single = []
+
     # Dimension detection: prefer row 3, also accept known dims on row 2
     dim_names = []
     for name in DIM_CANDIDATES:
@@ -326,7 +329,15 @@ def parse(path):
                         if _v is not None and str(_v).strip():
                             _vals.add(str(_v).strip())
                     if len(_vals) >= 2:
-                        _kept.append(_nm)          # 多值自带区：参与矩阵
+                        _kept.append(_nm)          # 多值：参与矩阵
+                    elif _nm in _r3_names:
+                        # ★★ P0-5（问题报告 2026-12-08）：**R3 规格区表头里的列 = 页面的规格类型**，
+                        #   即使只有 1 个值也必须保留 —— 否则这个维度整个丢失（典型：「款式」只有 1 个值）
+                        #   这与「厚度/净含量」不同：它们在 R2 属性列（页面是自带区），不会进这个分支
+                        _kept.append(_nm)
+                    else:
+                        # 单值且不在 R3 → 确实不应该占一个矩阵维度；但不能静默丢弃
+                        _dropped_single.append(_nm)
                 if _kept:
                     dim_names = _kept
 
@@ -388,22 +399,27 @@ def parse(path):
         '__productId', 'mainImages', 'title', 'brand', 'referencePrice', 'detailImages',
         'skuPreviewImage', 'skuStock', 'skuGroupPrice', 'skuSinglePrice', 'skuCode', 'goodsCode',
     }
-    # 「自带区」列：R4 有 key，但不是 spec / 不是固定列 / 不是 metric 关键词
-    _builtin_ci = set()
+    # ★★ P0-4（问题报告 2026-12-08）：**不再因为「R4 有 key」就当自带区剔除属性**
+    #   原因：make_pack 给**属性列**也写了 {"key":"材质"} 这种元数据，
+    #   而自带区列的 key 也是同样格式（都是属性名本身）→ **无法从 R4 区分**
+    #   实测：墙贴类目 12 个属性（材质/特点/风格/图案元素/墙贴样式/厚度/产地/工艺/
+    #         适用空间/底胶种类/中层厚度/款式）全被当自带区剔除 → 属性填写率 7%，
+    #         但 validateForm 仍 allPass（只校验 P.attributes 里有的键）
+    #   修法：全部保留为属性；上架时 applyAttributesByCandidates 会自动跳过「页面没这一行」的键
+    #         （它已经有 if (!pos) break 的行为）→ 真正的自带区由 ⑤d 处理，不会冲突
+    _builtin_cands = set()
     for ci, k in (meta_key or {}).items():
         if str(k).startswith('__skuSpecType'):
             continue
         if str(k) in _FIXED_KEYS:
             continue
-        _builtin_ci.add(ci)
+        _builtin_cands.add(ci)
 
     for name, ci in {**hdr, **sku_hdr}.items():
         if not name or name in ATTR_SKIP_COLUMNS or name in dim_names:
             continue
         if isinstance(ci, int):
-            if ci in _builtin_ci:
-                continue          # 自带区列：上架时由 ⑤d 处理，不当属性
-            attr_cols[name] = ci
+            attr_cols[name] = ci          # 全部保留（不再剔除）
 
     rows = []
     for r in range(data_start, ws.max_row + 1):
@@ -465,8 +481,16 @@ def parse(path):
                 # ★★ v1.1.84：**只对数值型自带区**抽数字！
                 #   不能对所有自带区都抽：「4-丁基间苯二酚」→4、
                 #   「国妆网备字2026001234」→2026001234 都会被抽坏
-                _NUMERIC_ZONES = ('净含量', '包装规格', '厚度', '尺码', '克重', '重量', '尺寸', '规格', '数量')
-                _num = _re_num(_raw) if any(z in str(_nm) for z in _NUMERIC_ZONES) else None
+                # ★★ P0-2（问题报告 2026-12-08）：两个修正
+                #   1) **精确匹配**字段名，不是子串：「中层厚度」不能匹配「厚度」
+                #   2) 值是「区间/枚举」时**不抽数字**：
+                #      2.00mm（含）-2.50mm（不含） → 原样保留（抽成 2.00 会落空，页面下拉没这个选项）
+                _NUMERIC_ZONES_EXACT = {'净含量', '包装规格', '厚度', '尺码', '克重', '重量', '尺寸', '规格', '数量'}
+                _nm_s = str(_nm).strip()
+                _is_enum = bool(re.search(r'[（(][含不]*[）)]|以下|以上|区间|[~至]|\d\s*(?:mm|cm|m|g|kg|ml|l)\s*-', _raw))
+                _num = None
+                if _nm_s in _NUMERIC_ZONES_EXACT and not _is_enum:
+                    _num = _re_num(_raw)
                 _builtin_vals[_nm] = _num if _num is not None else _raw
 
 
@@ -513,6 +537,9 @@ def parse(path):
         product["attributes"] = attributes
 
     warnings = []
+    # ★ P0-5：单值列被丢弃 → 明确告警（不再静默）
+    for _dn in _dropped_single:
+        warnings.append("single_value_column_not_used:" + str(_dn))
     if c_title is None:
         warnings.append("no_title_column")
     if c_stock is None:
@@ -615,6 +642,38 @@ def parse(path):
     if dup:
         warnings.append(f"duplicate_codes:{','.join(sorted(dup))}")
 
+    # ★★ P2-13（问题报告 2026-12-08）：**预览图文件名里的颜色词 ↔ SKU 颜色词** 一致性检查
+    #   实测：9 个包全部命中 —— 4 张预览图的文件名颜色标签与图片内容整体错位（同一批生成），
+    #   而 xlsx_to_product 只按「颜色文本 → preview 文件名」直接对应 → 4 个 SKU 的预览图全配错，
+    #   而 sku_previews 只数张数（4/4）照样 pass。
+    #   这里只能检查「文件名 vs SKU 颜色」（无法看图片内容），但能捕到文件名与数据不一致的情况
+    _COLOR_WORDS = ('墙色', '蓝', '黄', '灰', '白', '黑', '红', '绿', '粉', '紫', '橙', '棕', '米', '咖',
+                    '银', '金', '咖啡', '丹', '柣', '浅', '深', '高级', '温馨', '贵', '蓝绿', '墨')
+    _color_dim = None
+    for _d in dim_names:
+        if any(w in str(_d) for w in ('颜色', '色')):
+            _color_dim = _d
+            break
+
+    def _color_tokens(text):
+        t = str(text or '')
+        out = set()
+        for w in _COLOR_WORDS:
+            if w in t:
+                out.add(w)
+        return out
+
+    if _color_dim:
+        for _i, _sku in enumerate(skus):
+            _cv = str(_sku.get(_color_dim) or '')
+            _pv = str(_sku.get('preview') or '')
+            if not _cv or not _pv:
+                continue
+            _cset = _color_tokens(_cv)
+            _pset = _color_tokens(_pv)
+            if _cset and _pset and not (_cset & _pset):
+                warnings.append('preview_color_mismatch:sku%d:%s|%s' % (_i, _cv[:20], _pv.split('/')[-1][:30]))
+
     blocking = [w for w in warnings if _is_blocking(w)]
     ok = len(blocking) == 0 and len(skus) > 0
 
@@ -633,6 +692,7 @@ def parse(path):
         "settings_root": settings_root,
         "warnings": warnings,
         "blocking_warnings": blocking,
+        "single_value_dropped": list(_dropped_single),   # ★ P0-5：被丢弃的单值列（供上架层/用户参考）
         "ok": ok,
     }
 
