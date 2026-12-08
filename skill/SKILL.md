@@ -48,32 +48,36 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 | 已下架商品**重新上架** | 落 `relist`（脚本自动按当前状态判） |
 | **并发批跑**（`run-concurrent.mjs`） | **每个 job 各落一次**，用 `results[].goodsId` + `results[].backStatus` |
 
-### 单条跑：传 `shop` 就会**自动落账**
+### 单条跑：**自动落账**（店铺名自动推断，不用问用户）
 
-`pdd_ego_run_listing` 现在支持 `shop` 参数（中文店铺名）。**传了它，提交成功后会自己落账**，不用再手工跑脚本：
+选 space 时店铺就已经定了 —— 流程会自己推断出店铺名，**不需要问用户、也不需要传 `shop`**。
 
 ```js
-pdd_ego_run_listing({
-  space: 0,
-  product: ".../work/product.json",
-  shop: "碧竹家居",          // ← 传这个
-  submitAfterPass: true,
-  allowSubmit: true,
-})
+pdd_ego_run_listing({ space: 0, product: ".../work/product.json", submitAfterPass: true, allowSubmit: true })
+// 就这么多。传了 shop 也能用（覆盖用）
 ```
 
 日志里会看到：
 
 ```
-⑬ 落账 = {"ok":true,"root":"D:/店铺运营日志","shop":"碧竹家居","action":"listing-new","recordId":"..."}
+⑬ 落账 = {"ok":true,"root":"D:/店铺运营日志","shop":"鱼越贴饰","goodsId":"...","action":"listing-new","shopHow":"ledger_dir"}
 ```
+
+**店铺名怎么推断的**（`shopHow` 字段会告诉你是哪一条命中）：
+
+1. 传了 `shop` → 用它（`explicit`）
+2. `listTaskSpaces()` 拿 space 的 `profileName`（如 `pdd鱼越`）
+3. 去掉 `pdd` 前缀 → 去 `<root>/商品/` 下匹配目录名（`鱼越贴饰` ← `鱼越`）（`ledger_dir`）
+4. 都不行 → 用去前缀的 `profileName`（`profile_name`）
+
+> 新店铺（日志里还没有目录）会走第 4 步，得到 `鱼越` 这种简称；如果要精确，可显式传 `shop`。
 
 | 情况 | 行为 |
 |---|---|
 | 提交成功 | 自动落 `listing-new`（status 取后台状态，如「销售中」→「在售」） |
 | 只存草稿（未提交） | **默认跳过**，打印 `⑬ 落账跳过 = 未提交（只存草稿）` |
 | 想连草稿也记 | 传 `ledger: {"onDraft": true}` |
-| 不传 `shop` | 跳过并提示 `⑬ 落账跳过 = 缺店铺名` |
+| 推断不出店铺名 | 跳过并打印明细（`⑬ 落账跳过 = 推断不出店铺名`） |
 | 落账本身失败 | **不阻断上架**，打印 `⑬ 落账失败 = ...` |
 
 > 并发批跑（`run-concurrent.mjs`）用 job 里的 `ledger` 配置，见下。

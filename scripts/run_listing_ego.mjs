@@ -30,6 +30,56 @@ import { mkdirSync } from "node:fs";
  *   不直接 import record-listing.mjs（它是 CLI，顶层有 process.exit）→ 调底层 product-ledger.mjs
  *   参数：CFG.ledger = { shop, root?, onDraft?, status?, reason?, goodsName? } 或 CFG.shop
  */
+/**
+ * ★★ 自动推断店铺名（**不再问用户**）
+ *   用户选了 space 就已经确定是哪个店了，再问一遍店铺名是多余的。
+ *   推断顺序：
+ *     1) 显式传了 shop → 用它（供新店铺或要手动对齐时覆盖）
+ *     2) listTaskSpaces() 拿 space 的 profileName（如 "pdd鱼越"）
+ *     3) 去掉 pdd 前缀 → 去 <root>/商品/ 下匹配目录名（如 "鱼越贴饰"）
+ *     4) 都不行 → 用去前缀的 profileName
+ */
+async function resolveShopName({ spaceId, explicit, ledgerRoot }) {
+  const exp = String(explicit || "").trim();
+  if (exp) return { shop: exp, how: "explicit" };
+
+  let profileName = "";
+  try {
+    if (typeof listTaskSpaces === "function") {
+      const rows = await listTaskSpaces();
+      const me = (rows || []).find((r) => String(r && r.id) === String(spaceId));
+      profileName = String((me && me.profileName) || "").trim();
+    }
+  } catch {}
+
+  const clean = (x) => String(x || "").replace(/^(pdd|PDD)[\s_-]*/i, "").trim();
+  const core = clean(profileName);
+
+  let dirs = [];
+  try {
+    const base = String(ledgerRoot || "").replace(/\\/g, "/").replace(/\/$/, "");
+    if (base) {
+      dirs = readdirSync(base + "/商品", { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name);
+    }
+  } catch {}
+
+  const keys = [profileName, core].filter(Boolean);
+  const hits = dirs.filter((d) => {
+    const dn = String(d);
+    if (keys.some((k) => dn.includes(k))) return true;
+    if (core && dn.includes(core)) return true;
+    const dBase = dn.replace(/(家居|贴饰|店|商城|旗舰店|专营店|企业店)$/g, "");
+    return core && dBase === core;
+  });
+
+  if (hits.length === 1) return { shop: hits[0], how: "ledger_dir", profileName, candidates: hits };
+  if (hits.length > 1) return { shop: hits[0], how: "ledger_dir_multi", profileName, candidates: hits };
+  if (core) return { shop: core, how: "profile_name", profileName };
+  return { shop: "", how: "none", profileName };
+}
+
 async function ledgerRecord({ shop, goodsId, goodsName, status, runId, reason, evidence, root }) {
   const lib = await import(new URL("../skill/product-ledger.mjs", import.meta.url).href);
   const R = String(root || lib.resolveLedgerRoot({})).replace(/\\/g, "/");
@@ -933,34 +983,45 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
   // ★★ ⑬ 落账：单条跑也自动落（提交成功 → 落；仅存草稿 → 默认不落，除非 ledger.onDraft=true）
   {
     const LC = CFG.ledger === false ? null : CFG.ledger || {};
-    const _shop = String((LC && LC.shop) || CFG.shop || '').trim();
     const _gid = GOODS_ID_FINAL || gid;
     if (!LC || LC === false) {
       // 未配置落账 → 不打扰
-    } else if (!_shop) {
-      console.log('[上架]', stamp(), '⑬ 落账跳过 = 缺店铺名（传 CFG.ledger.shop 或 CFG.shop）');
     } else if (!_gid) {
-      console.log('[上架]', stamp(), '⑬ 落账跳过 = 拿不到 goods_id');
-    } else if (!(SUBMITTED && SUBMITTED.success) && LC.onDraft !== true) {
-      console.log('[上架]', stamp(), '⑬ 落账跳过 = 未提交（只存草稿）。要记草稿请传 ledger.onDraft=true');
+      console.log('[上架]', stamp(), '⑭ 落账跳过 = 拿不到 goods_id');
     } else {
-      try {
-        const _status = String(LC.status || (SUBMITTED && SUBMITTED.success ? BACK_STATUS || '审核中' : '草稿'));
-        const _runId = String(LC.runId || ('listing-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + _gid));
-        const _rec = await ledgerRecord({
-          shop: _shop,
-          goodsId: String(_gid),
-          goodsName: String((LC.goodsName || P.title || '')).trim(),
-          status: _status,
-          runId: _runId,
-          reason: LC.reason,
-          evidence: LC.evidence || CFG.product || '',
-          root: LC.root,
-        });
-        console.log('[上架]', stamp(), '⑬ 落账 =', JSON.stringify(_rec).slice(0, 300));
-      } catch (e) {
-        // ★ 落账失败**不阻断上架**，但要显式输出
-        console.log('[上架]', stamp(), '⑬ 落账失败 =', String((e && e.message) || e).slice(0, 200));
+      // 先算 root（推断店铺名要用它去读 商品/）
+      let _root = String(LC.root || '').trim();
+      if (!_root) {
+        try {
+          const _lib0 = await import(new URL('../skill/product-ledger.mjs', import.meta.url).href);
+          _root = _lib0.resolveLedgerRoot({});
+        } catch (e) {}
+      }
+      // ★自动推断店铺名（不再要求用户传）
+      const _si = await resolveShopName({ spaceId: SPACE_ID, explicit: (LC && LC.shop) || CFG.shop, ledgerRoot: _root });
+      if (!_si.shop) {
+        console.log('[上架]', stamp(), '⑭ 落账跳过 = 推断不出店铺名', JSON.stringify(_si).slice(0, 200));
+      } else if (!(SUBMITTED && SUBMITTED.success) && LC.onDraft !== true) {
+        console.log('[上架]', stamp(), '⑭ 落账跳过 = 未提交（只存草稿）。要记草稿请传 ledger.onDraft=true');
+      } else {
+        try {
+          const _status = String(LC.status || (SUBMITTED && SUBMITTED.success ? BACK_STATUS || '审核中' : '草稿'));
+          const _runId = String(LC.runId || ('listing-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + _gid));
+          const _rec = await ledgerRecord({
+            shop: _si.shop,
+            goodsId: String(_gid),
+            goodsName: String((LC.goodsName || P.title || '')).trim(),
+            status: _status,
+            runId: _runId,
+            reason: LC.reason,
+            evidence: LC.evidence || CFG.product || '',
+            root: _root,
+          });
+          console.log('[上架]', stamp(), '⑭ 落账 =', JSON.stringify({ ..._rec, shopHow: _si.how }).slice(0, 340));
+        } catch (e) {
+          // ★ 落账失败**不阻断上架**，但要显式输出
+          console.log('[上架]', stamp(), '⑭ 落账失败 =', String((e && e.message) || e).slice(0, 200));
+        }
       }
     }
   }
