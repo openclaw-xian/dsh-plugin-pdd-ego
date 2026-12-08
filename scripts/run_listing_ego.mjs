@@ -135,6 +135,7 @@ const _INLINE_KEYS = [
   "detailMode", "builtinDecisions", "builtinCheckboxValue",
   "assetRoots", "allowTakeOver", "shotDir", "sizeChartFill", "sizeChart",
   "progressFile", "dumpPage", "stopAt",
+  "forceFreshTab", "retryOnFail",   // ★ 重跑用：强制新 tab / 重试次数
 ];
 for (const k of _INLINE_KEYS) {
   if (INLINE[k] !== undefined && INLINE[k] !== null && INLINE[k] !== "") CFG[k] = INLINE[k];
@@ -237,6 +238,47 @@ const shot = async (name) => {
   return r;
 };
 let page = conn.page;
+
+// ★★ 重跑时强制新建标签页（用户 2026-12-08：「只要失败了都重跑」）
+//   上一轮失败往往停在脏页面（残留上传状态/弹窗）→ 新建 tab 等于天然清状态
+//   不新建时行为不变（仍复用当前 tab）
+if (CFG.forceFreshTab === true && conn && conn.task) {
+  // ★★ ego 每个 space 有**页面上限 8 个**（连跑多次会撞到）
+  //   实测：newPage() 报 "Page budget reached (8/8) in space \"\""
+  //   所以强制新 tab 前，**先关掉除当前外的 tab**，释放 budget
+  let _closedTabs = 0;
+  try {
+    const _tabs = (await conn.task.tabs().catch(() => [])) || [];
+    if (_tabs.length > 1) {
+      for (let i = _tabs.length - 1; i >= 0; i--) {
+        const tb = _tabs[i];
+        if (!tb) continue;
+        if (tb.active) continue; // 保留当前活动页
+        try {
+          const _p = tb.label ? conn.task.page(tb.label) : await conn.task.adopt(tb.page);
+          if (_p) {
+            await _p.close();
+            _closedTabs++;
+          }
+        } catch (e) {}
+      }
+    }
+  } catch (e) {}
+  try {
+    const _freshPage = await conn.task.newPage();
+    if (_freshPage) {
+      page = _freshPage;
+      console.log("[上架]", stamp(), "① 强制新建标签页（已关 " + _closedTabs + " 个旧 tab）= ok");
+    }
+  } catch (e) {
+    console.log(
+      "[上架]",
+      stamp(),
+      "① 新建标签页失败（已关 " + _closedTabs + " 个；继续用当前 tab）=",
+      String((e && e.message) || e).slice(0, 90),
+    );
+  }
+}
 console.log("[上架]", stamp(), "产品 =", P.title, "| 目标类目 =", P.category, "| 期望 SKU =", SKUS.length);
   console.log("[上架]", stamp(), "素材包 =", JSON.stringify({ pack: ASSETS.packName, exists: ASSETS.exists, 白底图: ASSETS.whiteBg ? "有" : "无", 视频: ASSETS.video ? "有" : "无" }));
 
