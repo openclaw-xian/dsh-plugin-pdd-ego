@@ -4,7 +4,7 @@
 > - 《上架问题报告》(14 项)
 > - 《落账缺口报告》(1 主因 + 3 缺陷)
 >
-> **版本：1.3.2** ｜ 两边仓库都已更新
+> **版本：1.3.3** ｜ 两边仓库都已更新
 
 ---
 
@@ -112,6 +112,38 @@ agent 按文档执行 → 不知道要做这一步 → 9 条链接一条都没�
 
 ### 4.2 现在怎么落账
 
+#### 方式 A：让插件自动落（推荐）
+
+**单条跑** —— 传 `shop`（中文店铺名）就行：
+
+```js
+pdd_ego_run_listing({
+  space: 0,
+  product: ".../work/product.json",
+  shop: "碧竹家居",          // ← 传这个，提交成功后自动落账
+  submitAfterPass: true,
+  allowSubmit: true,
+})
+```
+
+日志里会看到：
+
+```
+⑬ 落账 = {"ok":true,"root":"D:/店铺运营日志","shop":"碧竹家居","action":"listing-new","recordId":"..."}
+```
+
+| 情况 | 行为 |
+|---|---|
+| 提交成功 | 自动落账 |
+| 只存草稿 | **默认跳过**（草稿不算上架），提示 `⑬ 落账跳过 = 未提交` |
+| 想连草稿也记 | 加 `ledger: {"onDraft": true}` |
+| 不传 `shop` | 跳过 + 提示 `⑬ 落账跳过 = 缺店铺名` |
+| 落账失败 | **不阻断上架**，只打印 `⑬ 落账失败 = ...` |
+
+**并发批跑** —— job 里加 `ledger`（见 4.4）
+
+#### 方式 B：手工补录（改状态 / 补历史）
+
 **正常上架成功**：
 
 ```bash
@@ -147,7 +179,7 @@ node <skill>/record-listing.mjs \
 }
 ```
 
-### 4.3 三个状态变化（你会看到）
+### 4.3 三个状态变化（自动/手工都一样）
 
 | 情况 | 写入内容 |
 |---|---|
@@ -243,6 +275,8 @@ attributes: 14 项                        ← 之前只有 1 项
 | 幂等（同 runId 重跑） | `duplicate: true`，recordId 不变 ✅ |
 | 换 runId | `duplicate: false`，正常新增 ✅ |
 | **并发自动落账**（2 job） | 2/2 成功，索引 entries=2，两个商品目录都生成 ✅ |
+| **单条跑自动落账 · 跳过分支** | `⑬ 落账跳过 = 未提交（只存草稿）` ✅ |
+| **单条跑自动落账 · onDraft** | `⑬ 落账 = {"ok":true,"status":"草稿",...}`，落盘 3 个文件 + 索引 1 条 ✅ |
 
 ---
 
@@ -259,20 +293,25 @@ attributes: 14 项                        ← 之前只有 1 项
 → 不该再报 unknown tool
 ```
 
-### 2. 下次上架时确认落账
+### 2. 上架时传 `shop`（中文店铺名）
 
-跑完看一眼：
+```js
+pdd_ego_run_listing({ space: 0, product: "...", shop: "碧竹家居", ... })
+```
+
+传了它 → **提交成功自动落账**，不用再手工跑脚本。
+
+跑完可以核对：
 
 ```bash
 # 索引里能查到本次的 goodsId
 type D:\店铺运营日志\索引\商品索引.json
-```
 
-或者直接看商品目录有没有生成：
-
-```bash
+# 或者看商品目录有没有生成
 dir D:\店铺运营日志\商品\<店铺名>\
 ```
+
+> 只存草稿的话默认**不落账**（草稿不算上架）。要记草稿加 `ledger: {"onDraft": true}`。
 
 ### 3. 那几个「设计选择变了」的地方，请确认是否符合你的预期
 
@@ -310,9 +349,10 @@ dir D:\店铺运营日志\商品\<店铺名>\
 
 | 项 | 值 |
 |---|---|
-| 版本 | **1.3.2** |
+| 版本 | **1.3.3** |
 | 仓库 1 | `openclaw-xian/dsh-plugin-pdd-ego` |
 | 仓库 2 | `world-geniuses/LanJiaoSkills` → `skill/商品上架/` |
 | 本次新增/修改 | `lib/index.mjs`、`scripts/run-concurrent.mjs`、`scripts/run_listing_ego.mjs`、`scripts/pdd_flow_ego.mjs`、`scripts/tools/read_excel.py`、`scripts/tools/xlsx_to_product.py`、`skill/SKILL.md`、`skill/record-listing.mjs`、`skill/product-ledger.mjs`、`docs/素材包出包规范.md`（第 23/24 节） |
+| 落账覆盖 | 单条跑（传 `shop`）✅ ｜ 并发批跑（job 传 `ledger`）✅ ｜ 手工补录 ✅ |
 
 详细技术细节在 `docs/素材包出包规范.md` 的「二十三、问题报告 2026-12-08 处理」和「二十四、落账缺口修复」两节。
