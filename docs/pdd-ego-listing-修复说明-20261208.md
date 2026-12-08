@@ -4,7 +4,7 @@
 > - 《上架问题报告》(14 项)
 > - 《落账缺口报告》(1 主因 + 3 缺陷)
 >
-> **版本：1.3.7** ｜ 两边仓库都已更新
+> **版本：1.3.8** ｜ 两边仓库都已更新
 
 ---
 
@@ -124,6 +124,51 @@ if (一张都没成功) { 清区域; 滚动; 关弹窗; }
 **验证**：正常情况（14/14）日志里没有「重试」字样 → 不误触发 ✅
 
 > 失败场景本身是偶发的，没能稳定复现来实测重试效果。
+
+### 2.6 任何失败都会自动重跑（v1.3.8）
+
+你说「只要失败了都重跑」——现在两个入口都做了。
+
+#### 单条跑
+
+```js
+pdd_ego_run_listing({ space: 0, product: "..." })   // 默认就重跑 1 次
+```
+
+失败会**自动重跑**，重跑时新建标签页（避开上一轮的脏页面）。返回体里能看到试了几次：
+
+```json
+{ "ok": true, "allPass": true, "attempts": 1, "tries": [{"attempt":1,"ok":true}] }
+```
+
+想多试几次：`retryOnFail: 2`；不想重试：`retryOnFail: 0`。
+
+#### 并发批跑
+
+job 失败自动重跑（默认 1 次），**重跑前清掉旧 space、新建干净的**，比重开页面更彻底。
+
+```json
+{ "jobs": [{ "shop": "鱼越", "profile": "pdd鱼越", "product": "...", "retryOnFail": 2 }] }
+```
+
+#### 哪些**不会**重跑（重跑也是一样的错，白等几分钟）
+
+| 错误 | 为什么 |
+|---|---|
+| `freight_template_failed` | 模板名不对，要改配置 |
+| `category_mismatch` | 类目选错，要人看 |
+| `spec_table_failed` | 规格表结构问题 |
+| `product_required` | 素材包路径不对 |
+| `submit_blocked` | 校验没过不许提交 |
+
+#### 重跑覆盖一览
+
+| 失败位置 | 处理 |
+|---|---|
+| ④ 详情图没传满 | 步骤内重试一次（v1.3.7） |
+| ⑩ 校验没全过 | **整条重跑**（最多 1 次） |
+| 脚本抛 `FAIL: xxx` | **整条重跑** |
+| 单步页面超时 | 该步重试（原有机制） |
 
 ---
 
@@ -451,7 +496,7 @@ dir D:\店铺运营日志\商品\鱼越贴饰\
 
 | 项 | 值 |
 |---|---|
-| 版本 | **1.3.7** |
+| 版本 | **1.3.8** |
 | 仓库 1 | `openclaw-xian/dsh-plugin-pdd-ego` |
 | 仓库 2 | `world-geniuses/LanJiaoSkills` → `skill/商品上架/` |
 | 本次新增/修改 | `lib/index.mjs`、`scripts/run-concurrent.mjs`、`scripts/run_listing_ego.mjs`、`scripts/pdd_flow_ego.mjs`、`scripts/tools/read_excel.py`、`scripts/tools/xlsx_to_product.py`、`skill/SKILL.md`、`skill/record-listing.mjs`、`skill/product-ledger.mjs`、`docs/素材包出包规范.md`（第 23/24 节） |
