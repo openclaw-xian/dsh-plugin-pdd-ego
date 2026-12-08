@@ -1153,11 +1153,24 @@ export async function readAttr(page, label) {
       //   实测：中层厚度 = {"value":"2.00","got":"2.00","ok":true} 但 ⑩ validateForm 报 attr_中层厚度: (空)
       //
       //   1) 优先：已选文案（selectValue / tag / 选中项）
-      const sv = norm(
-        [...n.querySelectorAll('[class*="selectValue"], [class*="tag"], [class*="Tag"], [class*="selected"]')]
-          .map((e) => e.innerText)
-          .join(" "),
-      );
+      // ★ 多个嵌套元素（tag 在 tag 里）会把同一文案拼多遍：实测 "got":"复膜 复膜 复膜 复膜"
+      //   → **按文案去重**（多选场景如 "客厅 客厅 卧室" 也能正确得到 "客厅 客厅 卧室"→去重后 "客厅 卧室"）
+      const _uniq = (xs) => {
+        const seen = new Set();
+        const out = [];
+        for (const x of xs) {
+          const v = String(x || "").replace(/\s+/g, " ").trim();
+          if (!v || seen.has(v)) continue;
+          seen.add(v);
+          out.push(v);
+        }
+        return out;
+      };
+      const sv = _uniq(
+        [...n.querySelectorAll('[class*="selectValue"], [class*="tag"], [class*="Tag"], [class*="selected"]')].map(
+          (e) => e.innerText,
+        ),
+      ).join(" ");
       if (sv) return sv;
       //   2) 其次：input.value（但排除 placeholder 占位、只读空值）
       const inp = n.querySelector("input");
@@ -1170,7 +1183,22 @@ export async function readAttr(page, label) {
       const labTxt = norm(n.querySelector("label")?.innerText || "");
       const full = norm(n.innerText || "");
       const rest = norm(full.replace(labTxt, ""));
-      if (rest && rest !== "请选择" && rest !== "请输入" && rest !== "重要") return rest;
+      // ★ 同一文案会在多层容器里重复出现（实测 "got":"覆膜 覆膜 覆膜 覆膜"）
+      //   → 去掉**连续重复**的词（不影响 includes 判断，但日志干净）
+      const _dedup = (x) => {
+        const parts = String(x || "").trim().split(/\s+/);
+        const out = [];
+        let prev = null;
+        for (const p of parts) {
+          if (p && p !== prev) {
+            out.push(p);
+            prev = p;
+          }
+        }
+        return out.join(" ");
+      };
+      const rest2 = _dedup(rest);
+      if (rest2 && rest2 !== "请选择" && rest2 !== "请输入" && rest2 !== "重要") return rest2;
       return "";
     }
     return null;
@@ -1393,19 +1421,26 @@ export async function applyAttributesByCandidates(page, attrs) {
     }
 
     const r = { label, value, got: lastGot, ok, how: ok ? how : "failed" };
-    if (!ok) {
-      // ★ P1-11：新返回 {options, scoped}
-      const _opts = await readDropdownOptions(page).catch(() => ({ options: [], scoped: false }));
-      r.options = (_opts && _opts.options) || [];
-      r.optionsScoped = !!(_opts && _opts.scoped);
+
+    // ★★ P1-12 扩展（第二轮，reviewer 2026-12-08）：**页面无此属性时，连日志都不打**。
+    //   上一轮只修了 needReview（不报噪音），但每个这类属性仍会单独打一行
+    //   `⑤ 属性 商品名称 = {"ok":false,...}` → 仍然是噪音；
+    //   而且 notOnPage 时还会去采一遍 options（页面没这行，采到的是别的下拉残留）——白干。
+    //   现在：不采 options、不打日志，只进 skippedNotOnPage；最后由上层汇总成一行。
+    if (notOnPage) {
+      results.push(r);
+      skippedNotOnPage.push(r);
+    } else {
+      if (!ok) {
+        // ★ P1-11：新返回 {options, scoped}
+        const _opts = await readDropdownOptions(page).catch(() => ({ options: [], scoped: false }));
+        r.options = (_opts && _opts.options) || [];
+        r.optionsScoped = !!(_opts && _opts.scoped);
+      }
+      results.push(r);
+      if (!ok) needReview.push(r);
+      log("⑤ 属性 " + label + " =", JSON.stringify(r));
     }
-    results.push(r);
-    if (!ok) {
-      // ★ P1-12：页面无此属性 → skipped（不报噪音）
-      if (notOnPage) skippedNotOnPage.push(r);
-      else needReview.push(r);
-    }
-    log("⑤ 属性 " + label + " =", JSON.stringify(r));
   }
   return { ok: needReview.length === 0, results, needReview, skippedNotOnPage };
 }

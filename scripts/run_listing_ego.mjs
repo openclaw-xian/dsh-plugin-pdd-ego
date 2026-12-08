@@ -474,7 +474,18 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
       }
     }
   } catch (e) {}
-  console.log("[上架]", stamp(), "⑤ 下拉属性 =", JSON.stringify({ ok: ar.ok, needReview: ar.needReview.map((x) => x.label) }));
+  console.log(
+  "[上架]",
+  stamp(),
+  "⑤ 下拉属性 =",
+  JSON.stringify({
+    ok: ar.ok,
+    filled: (ar.results || []).filter((x) => x.ok).length,
+    needReview: ar.needReview.map((x) => x.label),
+    // ★ 页面没这个属性的（不是没填完）→ 单独列出，不再逐条打日志
+    skippedNotOnPage: (ar.skippedNotOnPage || []).map((x) => x.label),
+  }),
+);
   const _directPairs = Object.entries(direct).map(([label, arr]) => ({ label, value: String((arr && arr[0]) || "") }));
   // ★ L4：日期类单独走日历
   const _datePairs = [];
