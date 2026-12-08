@@ -9,6 +9,45 @@ const DEFAULT_SKILL = "pdd-ego-listing";
 const STALE_HOURS = 24;
 const PENDING_BLOCK_MIN = 30;
 const WRITE_ACTIONS = new Set(["platform-enroll", "platform-cancel", "delist", "coupon-create", "relist"]);
+
+/**
+ * ★★ 根据 profileName 匹配已有的日志店铺目录（单条跑 + 并发批跑共用）
+ *   为什么用「日志目录」而不是页面上的全称：
+ *   日志目录名是用户自己建的（如「鱼越贴饰」），而页面可能是「鱼越百货旗舰店」——
+ *   不一致会把同一个店的日志写成两个目录。
+ *
+ *   profileName 如 "pdd鱼越" / "枝枝" / "pdd碧竹" → 去掉 pdd 前缀得「鱼越/枝枝/碧竹」
+ *   → 去 <root>/商品/ 下找包含这个词的目录
+ *   实测：pdd鱼越 → 鱼越贴饰；pdd碧竹 → 碧竹家居；枝枝 → 枝枝家居
+ */
+export function matchShopDir(root, profileName) {
+  const clean = (x) => String(x || "").replace(/^(pdd|PDD)[\s_-]*/i, "").trim();
+  const prof = String(profileName || "").trim();
+  const core = clean(prof);
+  const keys = [prof, core].filter(Boolean);
+
+  let dirs = [];
+  try {
+    dirs = fsSync
+      .readdirSync(path.join(String(root || ""), "商品"), { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name);
+  } catch {}
+
+  const hits = dirs.filter((d) => {
+    const dn = String(d);
+    if (keys.some((k) => dn.includes(k))) return true;
+    if (core && dn.includes(core)) return true;
+    const dBase = dn.replace(/(家居|贴饰|店|商城|旗舰店|专营店|企业店)$/g, "");
+    return core && dBase === core;
+  });
+
+  if (hits.length === 1) return { shop: hits[0], how: "ledger_dir", profileName: prof, candidates: hits };
+  if (hits.length > 1) return { shop: hits[0], how: "ledger_dir_multi", profileName: prof, candidates: hits };
+  if (core) return { shop: core, how: "profile_name", profileName: prof, candidates: [] };
+  return { shop: "", how: "none", profileName: prof, candidates: [] };
+}
+
 export function resolveLedgerRoot(cfg = {}) {
   // ★★ 落账缺口报告 2026-12-08（3-1）：原默认只用 homedir（=C:用户）。
   //   而真实日志根在 D 盘 → 结果不是报错，而是**在 C 盘惄惄新建一套空日志**，从此两套分叉。

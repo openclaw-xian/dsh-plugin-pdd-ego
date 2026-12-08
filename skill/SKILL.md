@@ -80,7 +80,10 @@ pdd_ego_run_listing({ space: 0, product: ".../work/product.json", submitAfterPas
 | 推断不出店铺名 | 跳过并打印明细（`⑬ 落账跳过 = 推断不出店铺名`） |
 | 落账本身失败 | **不阻断上架**，打印 `⑬ 落账失败 = ...` |
 
-> 并发批跑（`run-concurrent.mjs`）用 job 里的 `ledger` 配置，见下。
+> **并发批跑也一样**：`run-concurrent.mjs` 的 job 用 `profile` 走同一套推断，
+> 不需要在 job 里填 `ledger.shop`。填了 `job.shop` 也不会优先用（因为可能是简称，
+> 会把日志写到 `商品/鱼越/` 而不是 `商品/鱼越贴饰/`，造成分叉）。
+> 确实要覆盖时才传 `ledger.shop`。
 
 ### 命令（手工补/改状态时）
 

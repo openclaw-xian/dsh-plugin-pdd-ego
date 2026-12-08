@@ -52,32 +52,17 @@ async function resolveShopName({ spaceId, explicit, ledgerRoot }) {
     }
   } catch {}
 
-  const clean = (x) => String(x || "").replace(/^(pdd|PDD)[\s_-]*/i, "").trim();
-  const core = clean(profileName);
-
-  let dirs = [];
+  // ★ 匹配逻辑抽到 product-ledger.mjs（与并发批跑共用，避免两边不一致）
   try {
-    const base = String(ledgerRoot || "").replace(/\\/g, "/").replace(/\/$/, "");
-    if (base) {
-      dirs = readdirSync(base + "/商品", { withFileTypes: true })
-        .filter((d) => d.isDirectory())
-        .map((d) => d.name);
-    }
-  } catch {}
-
-  const keys = [profileName, core].filter(Boolean);
-  const hits = dirs.filter((d) => {
-    const dn = String(d);
-    if (keys.some((k) => dn.includes(k))) return true;
-    if (core && dn.includes(core)) return true;
-    const dBase = dn.replace(/(家居|贴饰|店|商城|旗舰店|专营店|企业店)$/g, "");
-    return core && dBase === core;
-  });
-
-  if (hits.length === 1) return { shop: hits[0], how: "ledger_dir", profileName, candidates: hits };
-  if (hits.length > 1) return { shop: hits[0], how: "ledger_dir_multi", profileName, candidates: hits };
-  if (core) return { shop: core, how: "profile_name", profileName };
-  return { shop: "", how: "none", profileName };
+    const lib = await import(new URL("../skill/product-ledger.mjs", import.meta.url).href);
+    const r = lib.matchShopDir(ledgerRoot, profileName);
+    if (!r || !r.shop) return { shop: "", how: "none", profileName };
+    return r;
+  } catch (e) {
+    // 库不可用时回退：只用去前缀的 profileName
+  }
+  const core2 = String(profileName || "").replace(/^(pdd|PDD)[\s_-]*/i, "").trim();
+  return core2 ? { shop: core2, how: "profile_name", profileName } : { shop: "", how: "none", profileName };
 }
 
 async function ledgerRecord({ shop, goodsId, goodsName, status, runId, reason, evidence, root }) {
