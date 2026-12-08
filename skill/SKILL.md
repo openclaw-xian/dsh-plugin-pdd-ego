@@ -9,7 +9,7 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 
 ---
 
-## 一、五步流程
+## 一、六步流程
 
 ```
 ① pdd_ego_spaces                          → 确认店铺 spaceId
@@ -20,6 +20,7 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
    pdd_ego_build_pack({profile,outDir})   → 出包给用户填
 ④ pdd_ego_xlsx_to_product({assets})       → work/product.json
 ⑤ pdd_ego_run_listing({space,product,freightTemplate,...})
+⑥ 落账（上架成功/驳回后必做，见「二、落账」）
 ```
 
 ### ⚠️ 第一步永远是「问用户」，不是翻电脑
@@ -34,7 +35,62 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 
 ---
 
-## 二、上架前必问（6 项）
+## 二、落账（上架后**必做**，别漏）
+
+> ⚠️ 落账缺口报告 2026-12-08：上架成功但**不落账** → 运营日志里一条都没有，交付时发现索引缺 9 条。
+
+### 何时落账
+
+| 时机 | 动作 |
+|---|---|
+| `⑤ pdd_ego_run_listing` 的 `allPass=true` **且** 用户授权提交后成功 | 落 `listing-new`（`status=审核中` 或 `在售`） |
+| 平台约 1 分钟内**驳回**（如「商品分类错误」） | 落 `review-reject`（`status=审核驳回` + `--reason`） |
+| 已下架商品**重新上架** | 落 `relist`（脚本自动按当前状态判） |
+| **并发批跑**（`run-concurrent.mjs`） | **每个 job 各落一次**，用 `results[].goodsId` + `results[].backStatus` |
+
+### 命令
+
+```bash
+node <skill>/record-listing.mjs \
+  --shop "碧竹家居" \
+  --goods-id 1039405040745 \
+  --goods-name "加厚竹节布纹自粘墙贴" \
+  --status 在售 \
+  --evidence "D:/harness 自动化上架/_runs/pdd-bamboo/run-1-submit2.log"
+```
+
+**驳回时**：
+
+```bash
+node <skill>/record-listing.mjs \
+  --shop "碧竹家居" --goods-id 1039406953460 \
+  --goods-name "加厚竹节布纹自粘墙贴" \
+  --status 审核驳回 --reason "商品分类错误（请根据商品品类选择对应的正确类目）"
+```
+
+### 关键参数
+
+| 参数 | 说明 |
+|---|---|
+| `--shop` | 店铺名（**中文名**，如「碧竹家居」，不是 spaceId） |
+| `--goods-id` | 上架返回的 `draftId`/`goodsId`（`pdd_ego_run_listing` 的结果里有） |
+| `--goods-name` | 商品标题 |
+| `--status` | `审核中`（默认）/ `在售` / `审核驳回` / `已下架` / `仓库中` |
+| `--reason` | 驳回原因（`status=审核驳回` 时用） |
+| `--root` | 日志根；**不传会自动探测**（D:/店铺运营日志 → E: → 用户目录） |
+| `--run-id` | **幂等键**：同 runId 重复跑不会重复写 |
+| `--dry-run` | 只看会写什么，不落盘 |
+
+### 铁律
+
+1. **落账失败不阻断上架** —— 但要**显式输出** `ledger: failed`，不能静默吞掉。
+2. **必须先确认日志根**：脚本会在第一次调用时打印 `[ledger] root=...`，**看一眼是否是你预期的那个目录**。
+3. **幂等**：重跑同一条请复用同一个 `--run-id`（如用批次号），否则会重复 append。
+4. 落账产物：`商品/<店铺>/<goodsId>/` 下 `商品档案.json` + `商品历史.md` + `操作记录.jsonl`，并更新 `索引/商品索引.json`。
+
+---
+
+## 三、上架前必问（6 项）
 
 1. **哪个店铺**（先 `pdd_ego_spaces`）
 2. **哪个素材包**（`product` → `.../work/product.json`）
@@ -45,7 +101,7 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 
 ---
 
-## 三、红线
+## 四、红线
 
 - 不新建运费模板、不改价、不上下架、不碰订单/客服/投流
 - **不代替用户点「提交并上架」**
@@ -53,7 +109,7 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 
 ---
 
-## 四、规格维度的五种形态（实测全过）
+## 五、规格维度的六种形态（实测全过）
 
 | 形态 | dimensions 示例 | 说明 |
 |---|---|---|
@@ -72,7 +128,7 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 
 ---
 
-## 五、六个必知的坑
+## 六、八个必知的坑
 
 | # | 坑 | 现象 |
 |---|---|---|
@@ -87,7 +143,7 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 
 ---
 
-## 六、工具速查
+## 七、工具速查
 
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
@@ -100,18 +156,27 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 | `pdd_ego_freight_templates` | 列该店运费模板 | `{space}` |
 | `pdd_ego_probe_shop` | 只读探测页面状态 | `{space}` |
 
+**落账用脚本（不是插件工具）**：
+
+| 脚本 | 用途 | 关键参数 |
+|---|---|---|
+| `skill/record-listing.mjs` | 上架后落账（新链接/驳回/重上架） | `--shop --goods-id --goods-name --status [--reason] [--run-id] [--root] [--dry-run]` |
+| `skill/product-ledger.mjs` | 底层台账库（被上面调用） | — |
+
 **优先用插件工具，不要自己拼路径。**
+
+> ★ 落账脚本在 **skill 目录**下（与 SKILL.md 同级）。安装包里如果没有，用仓库路径 `D:\dsh-plugins\dsh-plugin-pdd-ego\skill\record-listing.mjs`。
 
 ---
 
-## 七、侦察的两条铁律
+## 八、侦察的两条铁律
 
 1. **先读页面已有值**：很多类目进页面就白给了规格类型（如 `尺寸/款式`）→ 先读 `input[placeholder^="规格类型"]` 的 value，再尝试点按钮读枚举。
 2. **读 option 必须限定浮层**：全局 `[role=option]` 会读到上一条属性下拉的残留（实测混进 9 个风格词）。
 
 ---
 
-## 八、详细文档（需要时再读）
+## 九、详细文档（需要时再读）
 
 | 文档 | 内容 |
 |---|---|
@@ -121,10 +186,12 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 | `docs/发布与同步.md` | 两个 GitHub 仓库的分工 + 一键同步 + 交付前必做 |
 | `skill/references/SKILL-v1.1.67-完整版.md` | **历史存档（不再维护）**：v1.1.67 完整版 |
 | `scripts/ASK-BEFORE-LISTING.md` | 上架前必问清单（详细版） |
+| `skill/record-listing.mjs` | 落账脚本：新链接 / 审核驳回 / 重新上架，支持 `--dry-run` 与 `--run-id` 幂等 |
+| `skill/product-ledger.mjs` | 台账底层库：商品档案 / 历史 / 索引（日志根自动探测） |
 
 ---
 
-## 九、退出码
+## 十、退出码
 
 | 码 | 含义 |
 |---|---|
