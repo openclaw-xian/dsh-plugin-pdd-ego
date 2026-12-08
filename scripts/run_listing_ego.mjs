@@ -25,6 +25,55 @@ import { mkdirSync } from "node:fs";
 //   1) 内联 globalThis.__PDD_CFG（插件把它塞进 -e 脚本，可按次覆盖字段）
 //   2) 环境变量 PDD_CONFIG 指向的 JSON
 //   3) 与脚本同目录的 run-config.json
+/**
+ * ★★ 单条跑也自动落账（落账缺口报告 2026-12-08 后续）
+ *   不直接 import record-listing.mjs（它是 CLI，顶层有 process.exit）→ 调底层 product-ledger.mjs
+ *   参数：CFG.ledger = { shop, root?, onDraft?, status?, reason?, goodsName? } 或 CFG.shop
+ */
+async function ledgerRecord({ shop, goodsId, goodsName, status, runId, reason, evidence, root }) {
+  const lib = await import(new URL("../skill/product-ledger.mjs", import.meta.url).href);
+  const R = String(root || lib.resolveLedgerRoot({})).replace(/\\/g, "/");
+  const st = await lib.readState(R, shop, goodsId);
+  const isReject = String(status) === "审核驳回";
+  const isRelist = !isReject && st.lifecycleStatus === "已下架";
+  const skill = isReject ? "pdd-platform" : "pdd-ego-listing";
+  const action = isReject ? "review-reject" : isRelist ? "relist" : "listing-new";
+  const target = isReject ? "平台审核驳回" : isRelist ? "重新上架" : "新链接上架";
+  const before = isReject
+    ? st.lifecycleStatus && st.lifecycleStatus !== "未知"
+      ? st.lifecycleStatus
+      : "审核中"
+    : isRelist
+      ? "已下架"
+      : "未上架";
+  const rec = await lib.recordResult({
+    root: R,
+    skill,
+    shop,
+    goodsId,
+    goodsName: String(goodsName || ""),
+    action,
+    targetId: goodsId,
+    target,
+    before,
+    after: { lifecycleStatus: String(status), verified: true },
+    result: isReject ? "failed" : "success",
+    runId: String(runId || ""),
+    evidence: String(evidence || (reason ? "驳回原因: " + reason : "")),
+  });
+  return {
+    ok: true,
+    root: R,
+    shop,
+    goodsId,
+    status: String(status),
+    skill,
+    action,
+    recordId: rec.event && rec.event.eventId ? rec.event.eventId : null,
+    duplicate: !!rec.duplicate,
+  };
+}
+
 const INLINE = (typeof globalThis !== "undefined" && globalThis.__PDD_CFG) || {};
 const CONFIG_PATH = String(
   INLINE.configPath || process.env.PDD_CONFIG || fileURLToPath(new URL("./run-config.json", import.meta.url))
@@ -40,7 +89,19 @@ try {
   console.log("[上架] 读配置失败：" + CONFIG_PATH + " — " + String((e && e.message) || e).slice(0, 160));
 }
 // 内联参数覆盖配置文件，便于一次一跑
-for (const k of ["spaceId", "product", "saveDraft", "skipDup", "freightTemplate", "submitAfterPass", "allowSubmit", "shot"]) {
+// ★★ 落账缺口报告 2026-12-08 后续：**白名单漏了 ledger/shop/fullDiscount/detailMode**
+//   实测：传 ledger:{shop:"鱼越测试店",root:"..."} 不生效 → 报「缺店铺名」
+//   同理 fullDiscount 也没进白名单 → 工具传的满件折扣也会丢
+const _INLINE_KEYS = [
+  "spaceId", "product", "saveDraft", "skipDup", "freightTemplate",
+  "submitAfterPass", "allowSubmit", "shot",
+  "ledger", "shop",                    // 落账
+  "fullDiscount", "fullDiscountPieces", // P2-14：满件折扣（默认关闭，显式传才开）
+  "detailMode", "builtinDecisions", "builtinCheckboxValue",
+  "assetRoots", "allowTakeOver", "shotDir", "sizeChartFill", "sizeChart",
+  "progressFile", "dumpPage", "stopAt",
+];
+for (const k of _INLINE_KEYS) {
   if (INLINE[k] !== undefined && INLINE[k] !== null && INLINE[k] !== "") CFG[k] = INLINE[k];
 }
 const SPACE_ID = CFG.spaceId;
@@ -765,6 +826,11 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
   await shot("⑩ 终校验");
   for (const c of vf.checks) console.log("     [" + (c.status === "pass" ? "pass" : "FAIL") + "] " + c.name + ": " + String(c.value).slice(0, 64));
 
+  // ★ 落账用：提交结果要提到块外（提交块里的 sub/st 是局部变量）
+  let SUBMITTED = null;      // { success, goodsId, ... }
+  let BACK_STATUS = null;    // 如「销售中」
+  let GOODS_ID_FINAL = gid;
+
   // ⑪ 可选提交：两个开关都要显式打开——allowSubmit（插件层授权）与 submitAfterPass（本次运行授权）
   const ALLOW_SUBMIT = CFG.allowSubmit === true;
   if (CFG.submitAfterPass === true && !ALLOW_SUBMIT) {
@@ -776,10 +842,13 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
     const sub = await submitProduct(page, vf);
     console.log("[上架]", stamp(), "⑪ 提交结果 =", JSON.stringify(sub).slice(0, 260));
     if (!sub || !sub.success) throw new Error("submit_failed:" + JSON.stringify(sub || {}).slice(0, 120));
+    SUBMITTED = sub;
     const gid2 = (sub && sub.goodsId) || gid;
     if (gid2) {
+      GOODS_ID_FINAL = gid2;
       const st = await verifyListed(page, gid2).catch((e) => ({ status: "unknown", error: String(e.message).slice(0, 80) }));
       console.log("[上架]", stamp(), "⑪b 后台状态 =", JSON.stringify(st).slice(0, 260));
+      if (st && st.status) BACK_STATUS = String(st.status);
     }
   }
 
@@ -861,6 +930,41 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
       console.log("[上架]", stamp(), "dumpPage 已写入 _page_full.json");
     } catch (e) {}
   }
+  // ★★ ⑬ 落账：单条跑也自动落（提交成功 → 落；仅存草稿 → 默认不落，除非 ledger.onDraft=true）
+  {
+    const LC = CFG.ledger === false ? null : CFG.ledger || {};
+    const _shop = String((LC && LC.shop) || CFG.shop || '').trim();
+    const _gid = GOODS_ID_FINAL || gid;
+    if (!LC || LC === false) {
+      // 未配置落账 → 不打扰
+    } else if (!_shop) {
+      console.log('[上架]', stamp(), '⑬ 落账跳过 = 缺店铺名（传 CFG.ledger.shop 或 CFG.shop）');
+    } else if (!_gid) {
+      console.log('[上架]', stamp(), '⑬ 落账跳过 = 拿不到 goods_id');
+    } else if (!(SUBMITTED && SUBMITTED.success) && LC.onDraft !== true) {
+      console.log('[上架]', stamp(), '⑬ 落账跳过 = 未提交（只存草稿）。要记草稿请传 ledger.onDraft=true');
+    } else {
+      try {
+        const _status = String(LC.status || (SUBMITTED && SUBMITTED.success ? BACK_STATUS || '审核中' : '草稿'));
+        const _runId = String(LC.runId || ('listing-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + _gid));
+        const _rec = await ledgerRecord({
+          shop: _shop,
+          goodsId: String(_gid),
+          goodsName: String((LC.goodsName || P.title || '')).trim(),
+          status: _status,
+          runId: _runId,
+          reason: LC.reason,
+          evidence: LC.evidence || CFG.product || '',
+          root: LC.root,
+        });
+        console.log('[上架]', stamp(), '⑬ 落账 =', JSON.stringify(_rec).slice(0, 300));
+      } catch (e) {
+        // ★ 落账失败**不阻断上架**，但要显式输出
+        console.log('[上架]', stamp(), '⑬ 落账失败 =', String((e && e.message) || e).slice(0, 200));
+      }
+    }
+  }
+
   console.log("[上架]", stamp(), "★ 未提交 · 草稿 goods_id =", gid || "(见 URL)");
   console.log("[上架]", stamp(), "URL =", await page.url());
   if (CFG.shotDir || CFG.shot === true) {

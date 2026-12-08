@@ -48,7 +48,37 @@ description: 拼多多多店铺上架（ego 版）。读素材包 product.json �
 | 已下架商品**重新上架** | 落 `relist`（脚本自动按当前状态判） |
 | **并发批跑**（`run-concurrent.mjs`） | **每个 job 各落一次**，用 `results[].goodsId` + `results[].backStatus` |
 
-### 命令
+### 单条跑：传 `shop` 就会**自动落账**
+
+`pdd_ego_run_listing` 现在支持 `shop` 参数（中文店铺名）。**传了它，提交成功后会自己落账**，不用再手工跑脚本：
+
+```js
+pdd_ego_run_listing({
+  space: 0,
+  product: ".../work/product.json",
+  shop: "碧竹家居",          // ← 传这个
+  submitAfterPass: true,
+  allowSubmit: true,
+})
+```
+
+日志里会看到：
+
+```
+⑬ 落账 = {"ok":true,"root":"D:/店铺运营日志","shop":"碧竹家居","action":"listing-new","recordId":"..."}
+```
+
+| 情况 | 行为 |
+|---|---|
+| 提交成功 | 自动落 `listing-new`（status 取后台状态，如「销售中」→「在售」） |
+| 只存草稿（未提交） | **默认跳过**，打印 `⑬ 落账跳过 = 未提交（只存草稿）` |
+| 想连草稿也记 | 传 `ledger: {"onDraft": true}` |
+| 不传 `shop` | 跳过并提示 `⑬ 落账跳过 = 缺店铺名` |
+| 落账本身失败 | **不阻断上架**，打印 `⑬ 落账失败 = ...` |
+
+> 并发批跑（`run-concurrent.mjs`）用 job 里的 `ledger` 配置，见下。
+
+### 命令（手工补/改状态时）
 
 ```bash
 node <skill>/record-listing.mjs \
