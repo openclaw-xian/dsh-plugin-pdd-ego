@@ -369,10 +369,58 @@ try {
 
   // ④ 详情图
   const DETAIL_MODE = String(CFG.detailMode || "batch").toLowerCase() === "strict" ? "strict" : "batch";
-const dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, { timeoutMs: 420000, waitMs: 240000, detailMode: DETAIL_MODE });
+  const _DETAIL_TIMEOUT = 420000;
+  const _DETAIL_OPTS = { timeoutMs: _DETAIL_TIMEOUT, waitMs: 240000, detailMode: DETAIL_MODE };
+
+  // ★★ 详情图整组失败 → **自动重试一次**（不重开页面，避免丢已填内容）
+  //   实测（风格报告 2026-12-08）：连跑同一个包多次时，0/14 全失败 且耗时涨到 290s（正常 37s）
+  //   原因是残留 tab / 上传状态，清 tab 后重跑就恢复 → 这里把「清区域 + 滚动 + 重试」自动化，只试一次
+  const _detailBad = (r) => {
+    if (!r) return false;
+    const ok = Number(r.okCount || 0);
+    const want = Number(r.want || 0);
+    const failed = Number(r.failedCount || 0);
+    return want > 0 && ok < want && failed > 0;
+  };
+
+  let dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, _DETAIL_OPTS);
   console.log("[上架]", stamp(), "④ 详情图 =", JSON.stringify(dz));
+
+  if (_detailBad(dz)) {
+    const _ok0 = Number((dz && dz.okCount) || 0);
+    console.log(
+      "[上架]",
+      stamp(),
+      "④ ⚠️ 详情图未完成 " + _ok0 + "/" + Number((dz && dz.want) || 0) + " → " + (_ok0 === 0 ? "清区域后" : "增量") + "重试一次",
+    );
+    try {
+      // 一张都没上传成功 → 先清空该区域（清残留）；部分成功则不清，走增量
+      if (_ok0 === 0) {
+        const _cl = await clearZone(page, "商品详情", 50).catch(() => null);
+        console.log("[上架]", stamp(), "④ 已清空详情区域 =", JSON.stringify(_cl && _cl.state).slice(0, 160));
+        await sleep(1200);
+      }
+      // 滚到详情图区域中心（避免在视口外点不到）
+      await page
+        .evaluate(() => {
+          const norm = (e) => ((e && (e.innerText || e.textContent)) || "").replace(/\s+/g, " ").trim();
+          const el = [...document.querySelectorAll("*")].filter(
+            (e) => e.offsetParent && /商品详情/.test(norm(e)) && norm(e).length < 240,
+          )[0];
+          if (el) el.scrollIntoView({ block: "center" });
+        })
+        .catch(() => {});
+      await sleep(1500);
+      await dismissOverlays(page).catch(() => {});
+    } catch (e) {
+      console.log("[上架]", stamp(), "④ 重试前准备失败（忽略）=", String((e && e.message) || e).slice(0, 120));
+    }
+    dz = await uploadZoneFast(page, "商品详情", 50, D.detail_images, _DETAIL_OPTS);
+    console.log("[上架]", stamp(), "④ 详情图(重试) =", JSON.stringify(dz));
+  }
+
   if (dz && dz.failedCount > 0) {
-    console.log("[上架]", stamp(), "④ ⚠️ 详情图有上传失败项（平台偶发，计数器会虚高）=", JSON.stringify(dz.failedImgs));
+    console.log("[上架]", stamp(), "④ ⚠️ 详情图仍有上传失败项（平台偶发，计数器会虚高）=", JSON.stringify(dz.failedImgs));
     console.log("[上架]", stamp(), "④ ⚠️ 建议：这一轮跑完后若 ⑩ 的 detail_images 判 fail，直接重跑该店（顺序不会错）");
   }
   await shot("④ 详情图");
