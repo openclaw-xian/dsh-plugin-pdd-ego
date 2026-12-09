@@ -71,12 +71,13 @@ for _a in attrs:
         attr_cols.append({'col': _nm, 'key': _nm, 'sub': ''})
 
 # 维度候选（页面 specTypes 里能对上的 DIM_OK 词）
-# ★★ 出包报告2 2026-12-09（P0-2 补充）：**复合属性名不能当维度**
-#   实测：踢脚线 specTypes = ['尺寸','颜色']，但「尺寸」实际是**属性**（长×宽×厚 mm）
-#   → 原来 dims 会得到 ['颜色','尺寸']，但 SKU 表只有颜色一组值 → 预检报
-#   「dimensions=2 组值=1」→ build_product rc=2 直接失败
-_composite_names = {str(a.get('label')).strip() for a in attrs if (a.get('control') or '') == 'composite'}
-raw_dims = [x for x in (prof.get('specTypes') or []) if str(x).strip() not in _composite_names]
+# ★★ 出包报告3 2026-12-09：**不再按名字剔除维度**（上一版是过度修正）
+#   背景：v1.4.1 把复合属性拆成了 `尺寸-长/宽/厚` 列，**已经与 R3 的「尺寸」不同名**，
+#         所以「属性与规格同名」的冲突前提已消失。
+#   实测：踢脚线页面 specTypes = ['尺寸','颜色']，「尺寸」既是复合属性、**也是真的规格类型**（80cm/100cm 分档）
+#         → 上一版把它整条剔除 → 用户无法按尺寸分档建 SKU。
+#   现在：两个维度都保留。用户只填一维时，由 build_product.py 的「空维度优雅降级」自动丢弃空列（不再 rc=2）。
+raw_dims = list(prof.get('specTypes') or [])
 _DIM_PRIORITY = ['颜色', '尺寸', '规格', '图案', '花色', '系列', '颜色分类', '规格类型', '款式']
 # 先收集 specTypes 里能对上的
 _pool = []
@@ -91,7 +92,7 @@ _pool.sort(key=lambda x: _DIM_PRIORITY.index(x) if x in _DIM_PRIORITY else 99)
 #   否则会把页面上不存在的「款式」也加进来，→ 上架时 no_match
 if not _pool:
     for c in _DIM_PRIORITY:
-        if c not in _pool and c not in _composite_names:
+        if c not in _pool:
             _pool.append(c)
 dims = _pool[:2]
 

@@ -56,8 +56,11 @@ def precheck(dims, vals):
     # ★ rows 直通模式允许 dims > 组值数（如 3 维：颜色分类+厚度+尺寸，逐行给 i0/i1）
     #   只有「笛卡尔积模式」（dims<=2）才需要组值数完全配对
     if len(vals) != len(dims) and len(dims) <= 2:
-        bad.append(("(结构)", "dimensions=%d 组值=%d" % (len(dims), len(vals)),
-                    ["维度数与取值组数不一致，多出的维度不会被预检"]))
+        _missing = [dims[_i] for _i in range(len(dims)) if _i >= len(vals) or not any(str(x).strip() for x in vals[_i])]
+        bad.append(("(结构)", "维度数=%d 取值组数=%d" % (len(dims), len(vals)),
+                    ["规格「" + "/".join(_missing) + "」这一列没有任何取值（第 5 行起为空），"
+                     "请填写该列，或删掉该规格列后重跑" if _missing
+                     else "维度数与取值组数不一致"]))
     return bad
 
 
@@ -164,6 +167,39 @@ def main():
     v0 = cfg.get("v0") or []
     v1 = cfg.get("v1") or []          # ★ 单规格商品允许没有 v1
     vals = [v0] + ([v1] if v1 else [])
+
+    # ★★ 出包报告3 2026-12-09：**空维度优雅降级**（治本）
+    #   原来：`dims=['颜色','尺寸']` 但用户只填了颜色 → `len(vals)=1 != 2` → rc=2 直接失败，
+    #          用户看到的是「规格值预检失败 dimensions=2 组值=1」，很难自己定位。
+    #   现在：**哪个维度一个值都没有 → 丢弃它并打印清楚的提示**。
+    #   这样「只填颜色」也能正常出包；「两维都填」就两维都建。
+    if len(vals) != len(dims):
+        _kd, _kv = [], []
+        for _i, _d in enumerate(dims):
+            _v = vals[_i] if _i < len(vals) else []
+            if any(str(x).strip() for x in _v):
+                _kd.append(_d)
+                _kv.append(_v)
+            else:
+                print("[listing] 规格「%s」这一列没有任何取值（第 5 行起为空）→ 已丢弃该维度" % _d)
+                print("          如果要按「%s」分档，请在 Excel 里填写该列；不填就只建 %s" % (
+                    _d, " / ".join(_kd) if _kd else "(无维度)"))
+        # vals 比 dims 多的情况（数据带了第二组值但没维度名）→ 尾部也丢掉
+        if len(vals) > len(dims):
+            print("[listing] 维度名只有 %d 个，多出的 %d 组取值已忽略"
+                  % (len(dims), len(vals) - len(dims)))
+        if _kd:
+            dims = _kd
+            vals = _kv
+            cfg["dimensions"] = dims
+            if len(vals) <= 1:
+                v0 = vals[0] if vals else []
+                v1 = []
+                cfg["v1"] = []
+            else:
+                v0, v1 = vals[0], vals[1]
+                cfg["v0"], cfg["v1"] = v0, v1
+
     bad = precheck(dims, vals)
     if bad:
         print("★ 规格值预检失败（PDD 会报「数据错误」并把矩阵建成 0 行）：")
