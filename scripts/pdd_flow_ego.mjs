@@ -1166,11 +1166,16 @@ export async function readAttr(page, label) {
         }
         return out;
       };
-      const sv = _uniq(
+      const _raw = _uniq(
         [...n.querySelectorAll('[class*="selectValue"], [class*="tag"], [class*="Tag"], [class*="selected"]')].map(
           (e) => e.innerText,
         ),
-      ).join(" ");
+      );
+      // ★★ 多选时外层容器也会命中：实测 ["防水 耐磨 防撞", "防水", "耐磨", "防撞"]
+      //   → 会拼成 "防水 耐磨 防撞 防水 耐磨 防撞"。
+      //   去掉「被其他项包含」的长串（保留叶子 tag）。
+      const _leaf = _raw.filter((x) => !_raw.some((y) => y !== x && y.includes(x)));
+      const sv = (_leaf.length ? _leaf : _raw).join(" ");
       if (sv) return sv;
       //   2) 其次：input.value（但排除 placeholder 占位、只读空值）
       const inp = n.querySelector("input");
@@ -1206,6 +1211,115 @@ export async function readAttr(page, label) {
 }
 
 /** 属性批量填写（候选数组取第一个；必须真点中选项才算成功） */
+/**
+ * ★★ 出包报告4 2026-12-09（P0）：**多选属性只填了第一个值**
+ *   实测：踢脚线「功能」包里写了 3 个值（防水/耐磨/防撞），页面只落了 1 个，
+ *   而 validateForm 只比 arr[0] → allPass=true 完全掩盖了丢值（9/9 条全中）。
+ *
+ *   readSelectedTags：读该属性行里**已选的 tag 文案集合**
+ *   ★ 必须先读再点：多选字段再点一次会把已选值**取消**掉（L1382 附近已有记录）
+ */
+export async function readSelectedTags(page, label) {
+  return page
+    .evaluate((lab) => {
+      const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
+      const cleanLab = (t) => norm(t).replace(/^[*＊]/, "").replace(/^重要\s*/, "").trim();
+      const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter((e) => e.offsetParent);
+      for (const n of nodes) {
+        if (cleanLab(n.querySelector("label")?.innerText || "") !== lab) continue;
+        const tags = [...n.querySelectorAll('[class*="tag"], [class*="Tag"], [class*="selectValue"], [class*="selected"]')]
+          .filter((e) => e.offsetParent)
+          .map((e) => norm(e.innerText || e.textContent))
+          .filter((t) => t && t.length <= 40 && !/请选择|请输入|重要/.test(t));
+        return [...new Set(tags)];
+      }
+      return null;
+    }, label)
+    .catch(() => null);
+}
+
+/**
+ * 多选属性补齐：首个值已由主流程填好，这里把剩下的依次点完。
+ *   返回 { want, filled: [...], missing: [...] }；missing 非空 → 上层应记 needReview
+ */
+export async function fillExtraMultiValues(page, label, values) {
+  const want = (values || []).map((v) => String(v).trim()).filter(Boolean);
+  if (want.length <= 1) return { want: want.length, filled: [], missing: [] };
+
+  const out = { want: want.length, filled: [], missing: [], how: "multi" };
+  let got = (await readSelectedTags(page, label)) || [];
+  out.filled = [...got];
+
+  for (const v of want) {
+    // ★ 已选就跳过（再点会取消）
+    if (got.includes(v)) continue;
+
+    // 确保面板打开（已开就别再点 input，否则会关掉）
+    const panelOpen = await page
+      .evaluate(() => {
+        return [...document.querySelectorAll("[class*=dropdownPanel], [class*=dropdownMain], [class*=PP_outerWrapper]")].some((e) => e.offsetParent);
+      })
+      .catch(() => false);
+    if (!panelOpen) {
+      const pos = await page
+        .evaluate((lab) => {
+          const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
+          const cleanLab = (t) => norm(t).replace(/^[*＊]/, "").replace(/^重要\s*/, "").trim();
+          const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter((e) => e.offsetParent);
+          for (const n of nodes) {
+            if (cleanLab(n.querySelector("label")?.innerText || "") !== lab) continue;
+            const inp = n.querySelector("input");
+            if (!inp || !inp.offsetParent) return null;
+            inp.scrollIntoView({ block: "center" });
+            const r = inp.getBoundingClientRect();
+            return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+          }
+          return null;
+        }, label)
+        .catch(() => null);
+      if (!pos) {
+        out.missing.push(v);
+        continue;
+      }
+      await page.mouse.click(pos.x, pos.y, { label: "multi open " + label }).catch(() => {});
+      await sleep(800);
+    }
+
+    // 在当前浮层里找这个值（顺便先滚一下确保可见）
+    const p = await page
+      .evaluate((val) => {
+        const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
+        const panels = [...document.querySelectorAll("[class*=dropdownPanel], [class*=dropdownMain], [class*=PP_outerWrapper]")]
+          .filter((e) => e.offsetParent && !/立即体验|换背景/.test(e.innerText || ""))
+          .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+        const scope = panels[0];
+        if (!scope) return null;
+        const els = [...scope.querySelectorAll("*")].filter((el) => el.offsetParent && norm(el.textContent) === norm(val));
+        if (!els.length) return null;
+        const el = els[els.length - 1];
+        el.scrollIntoView({ block: "center" });
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+      }, v)
+      .catch(() => null);
+
+    if (!p) {
+      out.missing.push(v);
+      continue;
+    }
+    await page.mouse.click(p.x, p.y, { label: "multi pick " + v }).catch(() => {});
+    await sleep(650);
+
+    got = (await readSelectedTags(page, label)) || got;
+    if (got.includes(v)) out.filled = [...got];
+    else out.missing.push(v);
+  }
+
+  // 收尾：关掉面板
+  await page.keyboard.press("Escape").catch(() => {});
+  return out;
+}
+
 export async function applyAttributesByCandidates(page, attrs) {
   const results = [];
   const needReview = [];
@@ -1420,7 +1534,23 @@ export async function applyAttributesByCandidates(page, attrs) {
       await sleep(300);
     }
 
+    // ★★ 出包报告4 2026-12-09（P0）：**多选属性补齐剩余值**
+    //   上面只处理了 arr[0]（能处理长列表搜索、多种点击退化），
+    //   多选控件还需要把 arr[1..] 也点上（先读已选，避免点成取消）。
+    let multi = null;
+    if (ok && Array.isArray(arr) && arr.length > 1 && !notOnPage) {
+      multi = await fillExtraMultiValues(page, label, arr).catch(() => null);
+      if (multi) {
+        lastGot = (await readAttr(page, label).catch(() => lastGot)) || lastGot;
+        if ((multi.missing || []).length) {
+          ok = false;               // 有缺值 → 交 needReview（不再默默丢）
+          how = "multi_partial";
+        }
+      }
+    }
+
     const r = { label, value, got: lastGot, ok, how: ok ? how : "failed" };
+    if (multi) r.multi = multi;
 
     // ★★ P1-12 扩展（第二轮，reviewer 2026-12-08）：**页面无此属性时，连日志都不打**。
     //   上一轮只修了 needReview（不报噪音），但每个这类属性仍会单独打一行
@@ -5137,9 +5267,15 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
     const props = {};
     for (const n of [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(vis)) {
       const lab = norm(n.querySelector("label")?.innerText || "").replace(/^重要\s*/, "");
-      const input = n.querySelector("input");
+      // ★★ 出包报告4（连带修）：**复合属性要把全部 input 拼起来**
+      //   原来只取第一个 → 尺寸{"长":"1000","宽":"100","厚":"11"} 读回只有 "1000"
+      //   → attr_尺寸 误报「缺 100/11」
+      const _inps = [...n.querySelectorAll("input")]
+        .filter(vis)
+        .filter((e) => e.type !== "checkbox" && e.type !== "radio" && e.type !== "file");
       const sv = norm([...n.querySelectorAll('[class*="selectValue"]')].map((e) => e.innerText).join(" "));
-      props[lab] = (input && input.value) || sv || "";
+      const _ivals = _inps.map((e) => String(e.value || "").trim()).filter(Boolean);
+      props[lab] = _ivals.length > 1 ? _ivals.join(" ") : _ivals[0] || sv || "";
     }
 
     const isTypeInput = (i) => i.placeholder === "规格类型1" || i.placeholder === "规格类型2";
@@ -5257,11 +5393,21 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
       //   面膜的「是否为特殊用途化妆品」是填了批文后才出现的必填项，跟踪时不存在
       errTexts: (() => {
         const out = [];
+        // ① 「XX 不能为空」（动态必填，跟踪里可能没有）
         const re = /([*\u2605]?[\u4e00-\u9fa5A-Za-z0-9_\/\u3010\u3011\(\)（）]{1,24})\s*\u4e0d\u80fd\u4e3a\u7a7a/g;
         let m;
         while ((m = re.exec(t)) && out.length < 8) {
           const v = m[1].replace(/^[*\u2605\s]+/, '').trim();
           if (v && !out.includes(v)) out.push(v);
+        }
+        // ② 其他校验红字（★ 出包报告4 连带修）
+        //   实测：「参考价不得高于最高规格单买价的5倍：239元」
+        //   原来只抠「不能为空」→ errTexts 为空，只报「错误（1）」，人工只能去截图
+        // ★ 边界用「。；;」：不能用\n（t 已经 norm 掉了换行，会把整段抽进来）
+        const re2 = /([^。；;]{0,22}(?:不得高于|不得低于|不能超过|不能低于|超出限制|不符合要求|格式不正确)[^。；;]{0,30})/g;
+        while ((m = re2.exec(t)) && out.length < 8) {
+          const v = String(m[0] || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+          if (v && !out.some((x) => x.includes(v) || v.includes(x))) out.push(v);
         }
         return out;
       })(),
@@ -5284,7 +5430,18 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
     raw.brand + (_brandNorm(raw.brand) === _brandNorm(P.brand) ? "" : " 期望:" + String(P.brand || "")),
   );
   for (const [k, arr] of Object.entries(P.attributes || {})) {
-    const want = String((arr && arr[0]) ?? "");
+    // ★★ 出包报告4：**多选要比完整集合**
+    //   原来只比 arr[0] → 页面丢了 2 个功能值仍然 allPass=true（完全掩盖）
+    // ★ 复合属性（dict）不能 String() —— 会变成 "[object Object]"！
+    //   实测：尺寸 = {"长":"1000","宽":"100","厚":"11"} → 原来报 attr_尺寸: 1000 为 FAIL
+    const _isComposite = arr && typeof arr === "object" && !Array.isArray(arr);
+    const _wantAll = _isComposite
+      ? Object.values(arr).map((x) => String(x).trim()).filter(Boolean)
+      : Array.isArray(arr)
+        ? arr.map((x) => String(x).trim()).filter(Boolean)
+        : [String(arr ?? "").trim()];
+    const want = _wantAll[0] ?? "";
+    if (!want) continue;
     if (!(k in (raw.props || {}))) {
       add("attr_" + k, "pass", "(该类目无此属性，跳过)");
       continue;
@@ -5310,6 +5467,23 @@ for (const s2 of SKUS0) skuByKey0[_vk(s2)] = s2;
               && (!a.ym || !b.ym || a.ym === b.ym)
               && (!a.ymd || !b.ymd || a.ymd === b.ymd);
           }
+        }
+        // ★ 复合属性：每个子值（长/宽/厚）都要在页面上找到
+        if (_isComposite) {
+          const _missC = _wantAll.filter((v) => !String(got).includes(v));
+          add("attr_" + k, _missC.length ? "fail" : "pass",
+              _missC.length ? (got || "(空)") + " | 缺 " + _missC.join("/") : got + "（复合 " + _wantAll.length + "子值全中）");
+          continue;
+        }
+        // ★ 多选：每个值都要在页面上找到
+        if (_okAttr && _wantAll.length > 1) {
+          const _miss = _wantAll.filter((v) => !String(got).includes(v));
+          if (_miss.length) {
+            add("attr_" + k, "fail", (got || "(空)") + " | 缺 " + _miss.join("/") + "（期望 " + _wantAll.join("/") + "）");
+            continue;
+          }
+          add("attr_" + k, "pass", got + "（多选 " + _wantAll.length + "值全中）");
+          continue;
         }
         add("attr_" + k, _okAttr ? "pass" : "fail", got || "(空)");
   }
