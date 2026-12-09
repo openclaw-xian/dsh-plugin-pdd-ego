@@ -51,8 +51,32 @@ attrs = [a for a in (prof.get('attrs') or []) if (a.get('control') or '') != 'br
 attrs = [a for a in attrs if a.get('label')]
 attr_names = [a.get('label') for a in attrs]
 
+# ★★ 出包报告2 2026-12-09（P0-2）：**复合属性展开成 N 列**
+#   实测：踢脚线的「尺寸」= 长 × 宽 × 厚（mm），一个 form item 内 3 个输入框
+#   → 包里生成 3 列：`*尺寸-长` / `*尺寸-宽` / `*尺寸-厚`
+#   R4 元数据带 sub：{"key":"尺寸","sub":"长"}，read_excel 会合成 {"尺寸": {"长":..,"宽":..,"厚":..}}
+attr_cols = []        # [{'col': 列名, 'key': 属性名, 'sub': 子字段}]
+composite_of = {}     # 列名 -> (属性名, 子字段)
+for _a in attrs:
+    _nm = _a.get('label')
+    if (_a.get('control') or '') == 'composite' and (_a.get('subFields') or []):
+        for _sub in _a.get('subFields'):
+            # subFields 可能是字符串，也可能是 {'ph': '长'}
+            _sv = _sub.get('ph') if isinstance(_sub, dict) else _sub
+            _sv = str(_sv or '').strip() or 'f%d' % (len(attr_cols) + 1)
+            _cname = '%s-%s' % (_nm, _sv)
+            attr_cols.append({'col': _cname, 'key': _nm, 'sub': _sv})
+            composite_of[_cname] = (_nm, _sv)
+    else:
+        attr_cols.append({'col': _nm, 'key': _nm, 'sub': ''})
+
 # 维度候选（页面 specTypes 里能对上的 DIM_OK 词）
-raw_dims = prof.get('specTypes') or []
+# ★★ 出包报告2 2026-12-09（P0-2 补充）：**复合属性名不能当维度**
+#   实测：踢脚线 specTypes = ['尺寸','颜色']，但「尺寸」实际是**属性**（长×宽×厚 mm）
+#   → 原来 dims 会得到 ['颜色','尺寸']，但 SKU 表只有颜色一组值 → 预检报
+#   「dimensions=2 组值=1」→ build_product rc=2 直接失败
+_composite_names = {str(a.get('label')).strip() for a in attrs if (a.get('control') or '') == 'composite'}
+raw_dims = [x for x in (prof.get('specTypes') or []) if str(x).strip() not in _composite_names]
 _DIM_PRIORITY = ['颜色', '尺寸', '规格', '图案', '花色', '系列', '颜色分类', '规格类型', '款式']
 # 先收集 specTypes 里能对上的
 _pool = []
@@ -63,9 +87,12 @@ for x in raw_dims:
 # ★ 按优先级排序（款式/型号这类「有些类目没有」的放最后）：
 #   实测入户地垫页面没有「款式」规格类型，选了会 no_match
 _pool.sort(key=lambda x: _DIM_PRIORITY.index(x) if x in _DIM_PRIORITY else 99)
-for c in _DIM_PRIORITY:
-    if c not in _pool:
-        _pool.append(c)
+# ★ 只有 specTypes 一个都没命中时才用 DIM_PRIORITY 兜底；
+#   否则会把页面上不存在的「款式」也加进来，→ 上架时 no_match
+if not _pool:
+    for c in _DIM_PRIORITY:
+        if c not in _pool and c not in _composite_names:
+            _pool.append(c)
 dims = _pool[:2]
 
 wb = Workbook()
@@ -129,8 +156,8 @@ for name in fixed_head:
     c.font, c.fill, c.border = FONT_B, F_HDR, THIN
     col += 1
 attr_start = col
-for name in attr_names:
-    c = ws.cell(row=2, column=col, value=name)
+for _ac in attr_cols:
+    c = ws.cell(row=2, column=col, value=_ac['col'])
     c.font, c.fill, c.border = FONT_B, F_HDR, THIN
     col += 1
 attr_end = col - 1
@@ -189,16 +216,33 @@ KEY = {'★ 商品标识': '__productId', '★ 商品轮播图': 'mainImages', '
        '★ 单买价': 'skuSinglePrice', '规格编码': 'skuCode', '商品编码': 'goodsCode',
        '★ 商品参考价': 'referencePrice', '商品详情': 'detailImages'}
 dim_idx = 0
+# ★★ 出包报告2 2026-12-09（P0-1）：**记下「属性名 → 实际列号」映射**
+#   原来绑下拉时用 `4 + attr_names.index(name)` 硬算，
+#   但 D=品牌、属性列从 E(5) 开始 → 差一格 → **所有下拉整体错位**
+#   （实测：F5「*尺寸」弹出的是材质的候选）。
+#   现在：写表头时就记下真实列号，绑 DV 时查表，不再算术。
+col_of = {}
 for cidx in range(2, last_col + 1):
     r2v = ws.cell(row=2, column=cidx).value
     r3v = ws.cell(row=3, column=cidx).value
     if r2v and not r3v:     # ★ 规格区那几列 r2 是合并的「商品规格」，必须让 r3 优先
         name = str(r2v).strip()
-        k = KEY.get(name, name)
+        col_of[name] = cidx   # ★ 真实列号（不管后面加不加 `* `）
+
+        # ★★ P0-2：复合属性的展开列（如 `尺寸-长`）
+        #   key 用**父属性名**（`尺寸`）+ sub（`长`），read_excel 据此合成
+        #   {"尺寸": {"长": .., "宽": .., "厚": ..}}
+        _comp = composite_of.get(name)
+        _real = _comp[0] if _comp else name
+        k = _real if _comp else KEY.get(name, name)
         # ★ B8：属性列用 profile.required（平台标「重要」= 必填），不是只看 ★ 前缀
-        _meta = next((a for a in (prof.get("attrs") or []) if str(a.get("label") or "").strip() == name), None)
+        _meta = next((a for a in (prof.get("attrs") or []) if str(a.get("label") or "").strip() == _real), None)
         _req = True if name.startswith("★") else bool(_meta and _meta.get("required"))
-        ws.cell(row=4, column=cidx, value='{"key":"' + k + '","required":' + ("true" if _req else "false") + "}").font = FONT_G
+        _mj = '{"key":"' + k + '"'
+        if _comp:
+            _mj += ',"sub":"' + _comp[1] + '"'
+        _mj += ',"required":' + ("true" if _req else "false") + "}"
+        ws.cell(row=4, column=cidx, value=_mj).font = FONT_G
         if _req and not name.startswith("★"):
             ws.cell(row=2, column=cidx, value="* " + name)   # 必填属性表头加 *
     elif r3v:
@@ -254,7 +298,11 @@ for (name, occ, n_opts) in opt_cols:
     if n_opts < 2:
         continue
     try:
-        col_idx = 4 + attr_names.index(name)   # 属性列从第 5 列开始
+        # ★ 查表（不再用 4 + index 硬算）
+        col_idx = col_of.get(name)
+        if not col_idx:
+            print('  [dv skip] 找不到列号:', name)
+            continue
         dn_name = '_opt_c%d' % col_idx
         attr_text = "'选项_pdd'!$%s$2:$%s$%d" % (get_column_letter(occ), get_column_letter(occ), n_opts + 1)
         wb.defined_names.add(DefinedName(dn_name, attr_text=attr_text))

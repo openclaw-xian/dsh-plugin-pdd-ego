@@ -9,7 +9,7 @@ import {
   log, sleep, connectShop, dismissOverlays, detectCategoryPage, openManualCategoryPicker, searchCategory,
   gotoUrl, clickText,
   goNextToForm, uploadMainImages, waitMainUploads, waitCategoryPickerReady, fillTitle, uploadZoneFast, readDetailZone, fillBrand,
-  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, ensureSpecTable, fillPageOnlyRequired, dumpSizeZone, dumpSizeChart, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
+  applyAttributesByCandidates, fillDirectAttrs, fillDateAttrs, fillCompositeAttrs, ensureSpecTable, fillPageOnlyRequired, dumpSizeZone, dumpSizeChart, fillCatalogBuiltinZones, fillSkuRowsAndVerify, fillFullDiscount,
   uploadMissingPreviews, countPreviewCells, setRefPrice, validateForm, readImageCounters, uploadVideo, uploadWhiteBg,
   packagingLabelState, mainImagesState, clearZone, readAllSkuRows, makeStickyMapRow, getScrollMeta,
   checkDuplicate, validateSpecValues, repairSpecMatrix, cleanExtraDetails, openPublishPage, pathSuffixMatch,
@@ -527,8 +527,27 @@ const DIRECT = new Set(["厚度", "平方克重", "重量", "型号", "保质期
   const DATE_KEYS = /(生产日期|上市日期|制造日期|批准日期|到期日期)/;
   const drop = {};
   const direct = {};
-  for (const [k, arr] of Object.entries(P.attributes || {})) (DIRECT.has(k) ? direct : drop)[k] = arr;
+  // ★★ 出包报告2 2026-12-09（P0-2）：**复合属性单独走**
+  //   read_excel 会把 `尺寸-长/宽/厚` 合成 dict：{"尺寸": {"长":"800","宽":"100","厚":"15"}}
+  //   这类不能进普通下拉流程（那里只会往第一个框写一个值）
+  const compositePairs = [];
+  for (const [k, arr] of Object.entries(P.attributes || {})) {
+    if (arr && typeof arr === "object" && !Array.isArray(arr)) {
+      compositePairs.push({ label: k, subs: arr });
+    } else {
+      (DIRECT.has(k) ? direct : drop)[k] = arr;
+    }
+  }
   const ar = await applyAttributesByCandidates(page, drop);
+
+  // ★ 复合属性填值（按 placeholder 对应 长/宽/厚）
+  if (compositePairs.length) {
+    const _cp = await fillCompositeAttrs(page, compositePairs).catch((e) => ({
+      ok: false,
+      error: String((e && e.message) || e).slice(0, 150),
+    }));
+    console.log("[上架]", stamp(), "⑤ 复合属性 =", JSON.stringify(_cp).slice(0, 420));
+  }
 
   // ★★ v1.1.89（用户 2026-12-05）：**动态必填**——填了「产地」之后才出现「是否为特殊用途化妆品」
   //   而且属性区滚动后会被虚拟卸载（实测滚到规格区后 querySelectorAll 返回 0 项）

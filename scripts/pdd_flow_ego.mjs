@@ -1445,6 +1445,85 @@ export async function applyAttributesByCandidates(page, attrs) {
   return { ok: needReview.length === 0, results, needReview, skippedNotOnPage };
 }
 
+
+/**
+ * ★★ 出包报告2 2026-12-09（P0-2）：**复合属性填值**
+ *   页面结构：一个 form item 内有 N 个输入框，如「尺寸 = [长] × [宽] × [厚] mm」
+ *   入参：items = [{ label: '尺寸', subs: { '长': '800', '宽': '100', '厚': '15' } }]
+ *   写法：按 placeholder 对应 sub；对不上就按顺序兜底
+ */
+export async function fillCompositeAttrs(page, items) {
+  const out = [];
+  for (const it of items || []) {
+    const label = String(it.label || '');
+    const subs = it.subs || {};
+    const r = await page
+      .evaluate(
+        ({ lab, vals }) => {
+          const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+          const cleanLab = (t) => norm(t).replace(/^[*＊]/, '').replace(/^重要\s*/, '').trim();
+          const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(
+            (e) => e.offsetParent,
+          );
+          for (const n of nodes) {
+            if (cleanLab(n.querySelector('label')?.innerText || '') !== lab) continue;
+            const inps = [...n.querySelectorAll('input')].filter(
+              (e) => e.offsetParent && e.type !== 'checkbox' && e.type !== 'radio' && e.type !== 'file',
+            );
+            if (inps.length < 2) return { ok: false, reason: 'not_composite', count: inps.length };
+
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            const keys = Object.keys(vals);
+            const done = [];
+            for (let i = 0; i < inps.length; i++) {
+              const inp = inps[i];
+              const ph = norm(inp.placeholder || '');
+              // ① placeholder 匹配 ② 按顺序兜底
+              let v = vals[ph];
+              if (v === undefined) v = vals[keys[i]];
+              if (v === undefined || v === null || v === '') continue;
+              const want = String(v);
+              if (String(inp.value) !== want) {
+                setter.call(inp, want);
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                inp.dispatchEvent(new Event('change', { bubbles: true }));
+                inp.dispatchEvent(new Event('blur', { bubbles: true }));
+              }
+              done.push({ ph, v: want });
+            }
+            return { ok: done.length === inps.length, count: inps.length, done };
+          }
+          return { ok: false, reason: 'not_found' };
+        },
+        { lab: label, vals: subs },
+      )
+      .catch((e) => ({ ok: false, reason: String((e && e.message) || e).slice(0, 120) }));
+
+    // 回读核实
+    let readback = null;
+    if (r && r.ok) {
+      readback = await page
+        .evaluate((lab) => {
+          const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+          const cleanLab = (t) => norm(t).replace(/^[*＊]/, '').replace(/^重要\s*/, '').trim();
+          const nodes = [...document.querySelectorAll('[data-testid="beast-core-form-item"][id^="basic.propertys."]')].filter(
+            (e) => e.offsetParent,
+          );
+          for (const n of nodes) {
+            if (cleanLab(n.querySelector('label')?.innerText || '') !== lab) continue;
+            return [...n.querySelectorAll('input')]
+              .filter((e) => e.offsetParent && e.type !== 'checkbox' && e.type !== 'radio' && e.type !== 'file')
+              .map((e) => ({ ph: norm(e.placeholder || ''), v: String(e.value || '') }));
+          }
+          return null;
+        }, label)
+        .catch(() => null);
+    }
+    out.push({ label, ...r, readback });
+  }
+  return { ok: (out || []).every((x) => x.ok), results: out };
+}
+
 /** 满件折扣（满N件 X 折）：定位 label → 同行数字输入 → 写值 → 回读 */
 export async function fillFullDiscount(page, value = 9.9, { pieces = 2 } = {}) {
   const found = await page
@@ -6536,7 +6615,11 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
           name = first ? n(first.textContent).replace(/^[*＊]/, "").replace(/^重要\s*/, "").trim() : "";
         }
         if (!name || name.length > 16) continue;
-        const inp = [...item.querySelectorAll("input")].filter(vis).find((e) => e.type !== "checkbox" && e.type !== "radio" && e.type !== "file");
+        // ★★ 出包报告2 2026-12-09（P0-2）：改成取**全部** input，以便识别复合属性
+        //   实测：踢脚线的「尺寸」是**一个 form item 内 3 个输入框**（长 × 宽 × 厚 + mm），
+        //   原来 `.find(...)` 只拿第一个（长）→ 宽/厚/单位全丢，出包也只生成 1 列
+        const _inps = [...item.querySelectorAll("input")].filter(vis).filter((e) => e.type !== "checkbox" && e.type !== "radio" && e.type !== "file");
+        const inp = _inps[0];
         // ★★ v1.1.87（用户 2026-12-05）：没有 <input> 也要记录！
         //   「是否为特殊用途化妆品」是自定义下拉（div），不是原生 input →
         //   原来 `if (!inp) continue;` 把它整个跳过了（不是动态属性，是扫描漏）
@@ -6561,6 +6644,23 @@ export async function dumpCategoryProfile(page, { withOptions = false, optionLim
         // 必填：form-item 上有 required 标记 / label 前缀带「重要」
         const rawLab = n(labEl ? labEl.innerText : "");
         const required = /^[*＊]/.test(rawLab) || /重要/.test(rawLab) || /isRequired|required/i.test((item.className || "").toString()) || !!item.querySelector('[class*="required" i]');
+        // ★★ P0-2：**复合属性**（同一个 form item 内有多个输入框，如「尺寸 = 长 × 宽 × 厚 mm」）
+        if (_inps.length > 1) {
+          const _subs = _inps.map((i) => String(i.placeholder || "").trim()).filter(Boolean);
+          const _txt = n(item.innerText || "");
+          const _um = _txt.match(/(?:^|[^a-zA-Z])(mm|cm|m|kg|g|ml|l)(?:$|[^a-zA-Z])/i);
+          rows.push({
+            itemId: item.id || null,
+            label: name,
+            required,
+            control: "composite",
+            subFields: _subs.length ? _subs : _inps.map((_, i) => "f" + (i + 1)),
+            unit: _um ? String(_um[1]).toLowerCase() : "",
+            placeholder: ph.slice(0, 24),
+            value: "",
+          });
+          continue;
+        }
         rows.push({ itemId: item.id || null, label: name, required, control, placeholder: ph.slice(0, 24), value: (inp.value || "").slice(0, 30) });
       }
       // ★ L6：补扫隐藏的属性行（条件必填往往先隐藏）

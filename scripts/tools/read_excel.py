@@ -228,6 +228,10 @@ def parse(path):
     # ★ 读 R4 的元数据 key（列索引 0-based → key 字符串）
     #   用途：精确区分「真维度」(__skuSpecTypeN) / 「自带区」(key 是属性名) / 「SKU 字段」
     meta_key = {}
+    # ★★ 出包报告2 2026-12-09（P0-2）：**复合属性的子字段**
+    #   R4 元数据：{"key":"尺寸","sub":"长","required":true}
+    #   → 合成 attributes["尺寸"] = {"长": 80, "宽": 10, "厚": 2}
+    meta_sub = {}
     try:
         for _c in range(1, (ws.max_column or 0) + 1):
             _v = ws.cell(row=4, column=_c).value
@@ -235,8 +239,12 @@ def parse(path):
                 _m = re.search(r'"key"\s*:\s*"([^"]+)"', _v)
                 if _m:
                     meta_key[_c - 1] = _m.group(1)   # 0-based，与 _header_map 对齐
+                    _sm = re.search(r'"sub"\s*:\s*"([^"]*)"', _v)
+                    if _sm and _sm.group(1):
+                        meta_sub[_c - 1] = _sm.group(1)
     except Exception:
         meta_key = {}
+        meta_sub = {}
 
     # ★ P0-5：被判为「单值」而不进矩阵的列（不能静默丢弃）
     _dropped_single = []
@@ -319,6 +327,12 @@ def parse(path):
                             _ci = _v3
                             break
                     _key = str(meta_key.get(_ci, "")) if _ci is not None else ""
+                    # ★★ 出包报告2 2026-12-09（P0-2）：**composite 展开列不是维度**
+                    #   `尺寸-长/宽/厚` 会被 canon() 当成含「尺寸」的维度候选，
+                    #   但它实际是**属性的子字段**（R4 带 sub）→ 跳过，
+                    #   否则会报 single_value_column_not_used:尺寸-长 并把它们丢掉
+                    if _ci is not None and meta_sub.get(_ci):
+                        continue
                     if _key.startswith("__skuSpecType"):
                         _kept.append(_nm)          # 真维度：一定保留
                         continue
@@ -515,6 +529,7 @@ def parse(path):
         rows.append(row)
 
     attributes = {}
+    _composite_attrs = {}   # ★ 父属性名 -> {sub: value}
     for name, raw in attr_values.items():
         # ★ 保护 "g/㎡" 这类带斜杠的单位：否则「600g/㎡（含）-1200g/㎡（不含）」会被按 / 拆成 3 段
         _raw2 = raw
@@ -522,8 +537,21 @@ def parse(path):
             _raw2 = _raw2.replace(_u, _u.replace("/", "@@SLASH@@"))
         parts = [p.strip().replace("@@SLASH@@", "/") for p in re.split(r"[，,、;；/]", _raw2) if p.strip()]
         parts = [_numeric_unit_strip(p) for p in parts]
-        if parts:
+        if not parts:
+            continue
+
+        # ★★ 复合属性：该列的 R4 带 sub → 归到父属性下
+        _ci = attr_cols.get(name)
+        _sub = meta_sub.get(_ci) if isinstance(_ci, int) else None
+        _pkey = meta_key.get(_ci) if isinstance(_ci, int) else None
+        if _sub and _pkey:
+            _composite_attrs.setdefault(_pkey, {})[_sub] = parts[0] if len(parts) == 1 else parts
+        else:
             attributes[name] = parts
+
+    # 合并复合属性（dict 形式）
+    for _pk, _pv in _composite_attrs.items():
+        attributes[_pk] = _pv
 
     product = None
     skus = []
