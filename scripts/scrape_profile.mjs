@@ -5,6 +5,7 @@ import { existsSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 const CFG = globalThis.__PROFILE || {};
 // ★ B14：space 0 是合法 id，不能被 `|| 15` 吞掉（旧写法会把 space 0 静默替换成 15）
@@ -40,9 +41,18 @@ if (!img && CFG.imgDir) {
   }
 }
 if (!img) {
-  throw new Error(
-    '找不到临时主图（用于进表单）：请传 globalThis.__PROFILE.img=<图片绝对路径> 或 imgDir=<图片目录>',
-  );
+  // ★★ B-3（出包问题报告 2026-12-09）：**没传图时用内置占位图，不再报错**
+  //   原来强制要求传 img/imgDir → MCP 工具没暴露这两个参数→ 按工具调用必失败
+  //   这张图只用于「让页面能过主图校验」，真正上架不会用它
+  const _ph = fileURLToPath(new URL('./assets/probe-placeholder.png', import.meta.url));
+  if (existsSync(_ph)) {
+    img = _ph;
+    console.log('[侦察] 未传 img/imgDir → 使用内置占位图:', _ph);
+  } else {
+    throw new Error(
+      '找不到临时主图（用于进表单）：请传 globalThis.__PROFILE.img=<图片绝对路径> 或 imgDir=<图片目录>',
+    );
+  }
 }
 
 const task = await claimTaskSpace(SPACE).catch(() => takeOverTaskSpace(SPACE));
