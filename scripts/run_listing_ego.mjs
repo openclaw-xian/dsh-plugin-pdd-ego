@@ -856,7 +856,12 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
     //   → 退回 fillSkuRowsAndVerify（逐行 evaluate）→ 页面渲染进程已卡死 → 每次 evaluate 等 15s
     //   → 288 次 × 15s ≈ 72 分钟「无进展」（CPU 近 0）。
     //   修法：**按批写**（默认 48 行/批），每批一次 evaluate，不会把渲染主线程压死。
-    const SKU_BATCH = Math.max(10, Number(CFG.skuBatchSize || 48));
+    // ★★ v1.4.6（用户质疑后修正）：**默认不分批**
+    //   `fillSkuRowsCDP` 的设计是「**边滚边填**」（stepFn 里当场 setVal），
+    //   一次滚动就能填完全表 —— 分批会把「滚动量」乘以批数（3 批 = 3 倍）。
+    //   实测：144 行分 3 批 = 633s；一次性只需 ~200s。
+    //   所以分批只作为「极端大表」的手动开关（skuBatchSize 显式传），默认 300 行以下不分批。
+    const SKU_BATCH = Math.max(10, Number(CFG.skuBatchSize || 300));
     const BIG_TABLE = SKUS.length > SKU_BATCH;
     if (BIG_TABLE) {
       console.log(
@@ -899,7 +904,8 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
         console.log("[上架]", stamp(), "⑦ ⚠️ 有批次失败 =", JSON.stringify(_merged.failedBatches).slice(0, 300));
       }
     } else {
-      const cdp = await fillSkuRowsCDP(page, P, { timeoutMs: Number(CFG.cdpFillTimeoutMs || 180000) }).catch((e) => ({ ok: false, err: e.message }));
+      // ★ 实测：108 行 147s，144 行线性外推 ~196s → 180s 不够，提到 300s
+      const cdp = await fillSkuRowsCDP(page, P, { timeoutMs: Number(CFG.cdpFillTimeoutMs || 300000) }).catch((e) => ({ ok: false, err: e.message }));
       if (cdp && cdp.ok) {
         fr = { ...cdp, method: "cdp_one_shot" };
       } else {

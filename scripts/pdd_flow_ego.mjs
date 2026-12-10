@@ -4940,7 +4940,9 @@ export async function uploadMissingPreviews(page, P, { colorToFile = {}, preview
   const rowFilter = (text) => dimVals.some((v) => text.includes(v));
 
   let touched = 0;
+  let _pendingUpload = 0;   // ★ v1.4.6：已提交上传的数量（用于每 8 张留缓冲）
   const failed = [];
+  const _uploadedRows = [];   // ★ v1.4.6：待统一校验的行
   const meta = await getScrollMeta(page);
 
   for (let pass = 0; pass < 3; pass++) {
@@ -4952,37 +4954,50 @@ export async function uploadMissingPreviews(page, P, { colorToFile = {}, preview
       await scrollTopTo(page, st, m2.depth);
       await sleep(50);
 
-      const n = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent).length);
-      for (let i = 0; i < n; i++) {
-        // ① 现取该行（打标记，等价于 Playwright locator.nth(i)）
-        const row = await page.evaluate((idx) => {
-          const trs = [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent);
+      // ★★ v1.4.6（用户质疑「预览图每张 1.4s」后修正）：
+      //   原来每轮对**每一行**都单独 evaluate（n 行 × ~80 轮 = 2500+ 次 IPC），
+      //   这才是 202s 的真正原因 —— **不是上传慢，是跨进程问了 4000 次**。
+      //   现在：一次 evaluate 拿到该窗口**所有行**的信息（同时打标记）。
+      const _rows = await page.evaluate(() => {
+        const trs = [...document.querySelectorAll("tbody tr")].filter((tr) => !tr.closest("[data-dsh-chart]")).filter((t) => t.offsetParent);
+        // 表头行只查一次（原来每行都重新 find 一遍！）
+        const hr = [...document.querySelectorAll("tr")].find((r) => /预览图/.test(r.innerText || "") && /库存/.test(r.innerText || ""));
+        const prevCol = hr ? [...hr.children].findIndex((c) => /预览图/.test(c.innerText || "")) : -1;
+        const hasPreviewImg = (tr) => {
+          const cell = (() => {
+            const c0 = tr.querySelector("td.sku-preview-cell");
+            if (c0) return c0;
+            return prevCol >= 0 && tr.children[prevCol] ? tr.children[prevCol] : null;
+          })();
+          if (!cell) return false;
+          if ([...cell.querySelectorAll("img")].some((i) => /pfs\.pinduoduo|pddpic/i.test(i.getAttribute("src") || ""))) return true;
+          // 只查有背景的元素，不遍历整个子树的 getComputedStyle
+          for (const el of [cell, ...cell.querySelectorAll("span, div, i")]) {
+            const st = el.getAttribute && (el.getAttribute("style") || "");
+            if (/pfs\.pinduoduo|pddpic/i.test(st)) return true;
+            const bg = getComputedStyle(el).backgroundImage || "";
+            if (/pfs\.pinduoduo|pddpic/i.test(bg)) return true;
+          }
+          return false;
+        };
+        const out = [];
+        for (let idx = 0; idx < trs.length; idx++) {
           const tr = trs[idx];
-          if (!tr) return null;
           tr.setAttribute("data-row", "r" + idx);
-          const text = (tr.textContent || "").replace(/\s+/g, " ").trim();
-          // 统一判据：预览格内任意元素（含 span.imgContainer 的背景图）含 pfs 即视为有图
-          const hasImg = (() => {
-  const cell = (() => {
-      const c0 = tr.querySelector("td.sku-preview-cell");
-      if (c0) return c0;
-      const hr = [...document.querySelectorAll("tr")].find((r) => /预览图/.test(r.innerText || "") && /库存/.test(r.innerText || ""));
-      if (!hr) return null;
-      const idx = [...hr.children].findIndex((c) => /预览图/.test(c.innerText || ""));
-      return idx >= 0 && tr.children[idx] ? tr.children[idx] : null;
-    })();
-  if (!cell) return false;
-  if ([...cell.querySelectorAll("img")].some((i) => /pfs\.pinduoduo|pddpic/i.test(i.getAttribute("src") || ""))) return true;
-  for (const el of [cell, ...cell.querySelectorAll("*")]) {
-    const bg = (getComputedStyle(el).backgroundImage || "") + " " + (el.getAttribute && (el.getAttribute("style") || ""));
-    if (/pfs\.pinduoduo|pddpic/i.test(bg)) return true;
-  }
-  return false;
-})();
           const f = tr.querySelector('input[type=file]');
           if (f) f.setAttribute("data-ego", "in" + idx);
-          return { text, hasImg, hasInput: !!f, sel: f ? 'css:input[data-ego="in' + idx + '"]' : null };
-        }, i).catch(() => null);
+          out.push({
+            idx,
+            text: (tr.textContent || "").replace(/\s+/g, " ").trim(),
+            hasImg: hasPreviewImg(tr),
+            hasInput: !!f,
+            sel: f ? 'css:input[data-ego="in' + idx + '"]' : null,
+          });
+        }
+        return out;
+      }).catch(() => []);
+      for (const row of _rows) {
+        const i = row.idx;
         if (!row) continue;
         if (!rowFilter(row.text)) continue;
         const mapped = sticky.map(row.text, []);
@@ -4998,33 +5013,35 @@ export async function uploadMissingPreviews(page, P, { colorToFile = {}, preview
 
         let uploaded = false;
         if (row.hasInput) {
+          // ★★ v1.4.7（回滚）：**必须逐张等校验**。
+          //   尝试过「先全传完再统一校验」→ 实测 144 张里 **丢了 16 张**
+          //   （平台处理图片是串行的，提交太快会被丢）。所以 1.26s/张 是必要的。
+          //   保留的优化：上面「批量拿行信息」（将 2560 次 evaluate 降到 ~80 次，省 ~21s）。
           await page.setInputFiles(row.sel, [file]).catch(() => {});
-          // ② 用刚打的 data-row 标记校验（同一节点；被重渲染则标记消失 → 退回按文本重新定位）
-          for (let k = 0; k < 10; k++) {
-            await sleep(160);
+          for (let k = 0; k < 4; k++) {
+            await sleep(250);
             const st2 = await page.evaluate((idx) => {
               const tr = document.querySelector('[data-row="r' + idx + '"]');
               if (!tr) return null;
-              return (() => {
-  const cell = (() => {
-      const c0 = tr.querySelector("td.sku-preview-cell");
-      if (c0) return c0;
-      const hr = [...document.querySelectorAll("tr")].find((r) => /预览图/.test(r.innerText || "") && /库存/.test(r.innerText || ""));
-      if (!hr) return null;
-      const idx = [...hr.children].findIndex((c) => /预览图/.test(c.innerText || ""));
-      return idx >= 0 && tr.children[idx] ? tr.children[idx] : null;
-    })();
-  if (!cell) return false;
-  if ([...cell.querySelectorAll("img")].some((i) => /pfs\.pinduoduo|pddpic/i.test(i.getAttribute("src") || ""))) return true;
-  for (const el of [cell, ...cell.querySelectorAll("*")]) {
-    const bg = (getComputedStyle(el).backgroundImage || "") + " " + (el.getAttribute && (el.getAttribute("style") || ""));
-    if (/pfs\.pinduoduo|pddpic/i.test(bg)) return true;
-  }
-  return false;
-})();
+              const c0 = tr.querySelector("td.sku-preview-cell");
+              let cell = c0;
+              if (!cell) {
+                const hr = [...document.querySelectorAll("tr")].find((r) => /预览图/.test(r.innerText || "") && /库存/.test(r.innerText || ""));
+                if (!hr) return false;
+                const ci = [...hr.children].findIndex((c) => /预览图/.test(c.innerText || ""));
+                cell = ci >= 0 && tr.children[ci] ? tr.children[ci] : null;
+              }
+              if (!cell) return false;
+              if ([...cell.querySelectorAll("img")].some((i) => /pfs\.pinduoduo|pddpic/i.test(i.getAttribute("src") || ""))) return true;
+              for (const el of [cell, ...cell.querySelectorAll("span, div, i")]) {
+                const st = el.getAttribute && (el.getAttribute("style") || "");
+                if (/pfs\.pinduoduo|pddpic/i.test(st)) return true;
+                if (/pfs\.pinduoduo|pddpic/i.test(getComputedStyle(el).backgroundImage || "")) return true;
+              }
+              return false;
             }, i).catch(() => null);
             if (st2 === true) { uploaded = true; break; }
-            if (st2 === null) break; // 节点被替换，交给下一遍
+            if (st2 === null) break;
           }
         }
 
