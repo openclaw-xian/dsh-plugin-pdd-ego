@@ -136,6 +136,7 @@ const _INLINE_KEYS = [
   "assetRoots", "allowTakeOver", "shotDir", "sizeChartFill", "sizeChart",
   "progressFile", "dumpPage", "stopAt",
   "forceFreshTab", "retryOnFail",   // ★ 重跑用：强制新 tab / 重试次数
+  "skuBatchSize", "cdpFillTimeoutMs", "cdpFill",   // ★ 大表分批 / CDP 填值超时
 ];
 for (const k of _INLINE_KEYS) {
   if (INLINE[k] !== undefined && INLINE[k] !== null && INLINE[k] !== "") CFG[k] = INLINE[k];
@@ -850,13 +851,67 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
     fr = { ok: _r.ok, writes: _r.wrote || 0, covered: _r.covered || 0, okRows: _r.okCount || 0, stockSum: _r.stockSum || 0, why: _r.why || null };
     console.log("[上架]", stamp(), "⑦ 简单填值（单维）=", JSON.stringify(_r).slice(0, 400));
   } else if (USE_CDP_FILL) {
-    const cdp = await fillSkuRowsCDP(page, P, { timeoutMs: Number(CFG.cdpFillTimeoutMs || 180000) }).catch((e) => ({ ok: false, err: e.message }));
-    if (cdp && cdp.ok) {
-      fr = { ...cdp, method: "cdp_one_shot" };
+    // ★★ 出包报告5 2026-12-10（P0）：**大表分批填值**
+    //   实测：108 行→ CDP 一次性写完约 147s（能过）；144 行→ 超 180s 超时
+    //   → 退回 fillSkuRowsAndVerify（逐行 evaluate）→ 页面渲染进程已卡死 → 每次 evaluate 等 15s
+    //   → 288 次 × 15s ≈ 72 分钟「无进展」（CPU 近 0）。
+    //   修法：**按批写**（默认 48 行/批），每批一次 evaluate，不会把渲染主线程压死。
+    const SKU_BATCH = Math.max(10, Number(CFG.skuBatchSize || 48));
+    const BIG_TABLE = SKUS.length > SKU_BATCH;
+    if (BIG_TABLE) {
+      console.log(
+        "[上架]", stamp(),
+        "⑦ 大表分批填值 =", SKUS.length, "行 /", SKU_BATCH, "行每批 · 共",
+        Math.ceil(SKUS.length / SKU_BATCH), "批",
+      );
+      const _merged = {
+        method: "cdp_batched", covered: 0, ok: 0, writes: 0, stockSum: 0, img: 0,
+        bad: [], batches: 0, failedBatches: [],
+      };
+      for (let _i = 0; _i < SKUS.length; _i += SKU_BATCH) {
+        const _part = SKUS.slice(_i, _i + SKU_BATCH);
+        const _partP = { ...P, skus: _part };
+        _merged.batches += 1;
+        const _pr = await fillSkuRowsCDP(page, _partP, { timeoutMs: Number(CFG.cdpFillTimeoutMs || 150000) }).catch((e) => ({
+          ok: false, err: String((e && e.message) || e).slice(0, 80),
+        }));
+        if (_pr && _pr.ok) {
+          _merged.covered += Number(_pr.covered) || 0;
+          _merged.ok += Number(_pr.ok) || 0;
+          _merged.writes += Number(_pr.writes) || 0;
+          _merged.stockSum += Number(_pr.stockSum) || 0;
+          _merged.img += Number(_pr.img) || 0;
+          if (Array.isArray(_pr.bad)) _merged.bad.push(..._pr.bad.slice(0, 3));
+        } else {
+          _merged.failedBatches.push({ n: _merged.batches, err: String((_pr && (_pr.err || _pr.bad)) || "").slice(0, 60) });
+        }
+        console.log(
+          "[上架]", stamp(),
+          "⑦ 批次", _merged.batches + "/" + Math.ceil(SKUS.length / SKU_BATCH),
+          "= rows", Math.min(_i + SKU_BATCH, SKUS.length) + "/" + SKUS.length,
+          "· covered", _merged.covered, "· 库存", _merged.stockSum,
+        );
+        await sleep(900);   // 给渲染进程喘口气
+      }
+      _merged.expected = SKUS.reduce((a, s2) => a + (Number(s2.stock) || 0), 0);
+      fr = _merged;
+      if (_merged.failedBatches.length) {
+        console.log("[上架]", stamp(), "⑦ ⚠️ 有批次失败 =", JSON.stringify(_merged.failedBatches).slice(0, 300));
+      }
     } else {
-      console.log("[上架]", stamp(), "⑦ ⚠️ CDP 填值未通过（", String((cdp && (cdp.err || cdp.bad)) || "").slice(0, 60), "）→ 退回逐行填值");
-      fr = await fillSkuRowsAndVerify(page, P);
-      fr.method = "node_stepping_fallback";
+      const cdp = await fillSkuRowsCDP(page, P, { timeoutMs: Number(CFG.cdpFillTimeoutMs || 180000) }).catch((e) => ({ ok: false, err: e.message }));
+      if (cdp && cdp.ok) {
+        fr = { ...cdp, method: "cdp_one_shot" };
+      } else {
+        const _errTxt = String((cdp && (cdp.err || cdp.bad)) || "");
+        console.log("[上架]", stamp(), "⑦ ⚠️ CDP 填值未通过（", _errTxt.slice(0, 80), "）");
+        // ★ 渲染卡死（renderer stopped responding / timed out）时**不要逐行重填**（会慢到独立无法完成）
+        if (/renderer stopped responding|timed out|Target closed|disconnected/i.test(_errTxt)) {
+          throw new Error("render_timeout_need_fresh_tab:" + _errTxt.slice(0, 120));
+        }
+        fr = await fillSkuRowsAndVerify(page, P);
+        fr.method = "node_stepping_fallback";
+      }
     }
   } else {
     fr = await fillSkuRowsAndVerify(page, P);
