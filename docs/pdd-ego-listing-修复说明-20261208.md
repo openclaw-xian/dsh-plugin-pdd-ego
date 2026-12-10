@@ -9,7 +9,7 @@
 > - 《出包报告4：多选属性只填第一个》(1 项 P0)
 > - 《出包报告5：144 行 SKU 卡死》(1 项 P0)
 >
-> **版本：1.4.4** ｜ 两边仓库都已更新
+> **版本：1.4.5** ｜ 两边仓库都已更新
 
 ---
 
@@ -223,21 +223,33 @@ _okAttr = got.includes(String(arr[0]));
 | **工具超时 20 分钟 → 45 分钟** | 144 行分批预计 12~18 分钟，20 分钟不够 |
 | 失败原因不再是空串 | 所有 CDP 失败都带真实 message |
 
-**验证状态（如实说）**：
-
-改完想跑 144 行验证时，**space 2 被你在浏览器里接管了**，ego 返回
-`Control of this task space is with the user … commands are paused`，并且明确要求不得抢回。
-所以这次**只做了语法检查，实跑未验证**。
-
-你回来后跑一次就能确认（预期日志）：
+**验证结果：144 行已实跑通过，10.5 分钟，`allPass = true`。**
 
 ```
+④ 详情图 = 13/13
+⑤ 复合属性 = 尺寸 3 子值（1000/100/11）
+⑤ 下拉属性 = filled 4, needReview []
+⑥ 规格维度 = {"page":["颜色","尺寸"],"expectRows":144}
+⑥ 规格表 ok = true | rows 144
 ⑦ 大表分批填值 = 144 行 / 48 行每批 · 共 3 批
-⑦ 批次 1/3 = rows 48/144 · covered 48 · 库存 ...
-⑦ 批次 2/3 = ...
-⑦ 批次 3/3 = ...
-⑩ validateForm allPass = true
+⑦ 批次 1/3 = covered 0   ← 第1批超时（150s）
+⑦ 批次 2/3 = covered 48
+⑦ 批次 3/3 = covered 96
+⑦ 填值 = {"covered":144,"ok":144,"stockSum":1439856}
+⑧ 预览图 = 144/144
+⑩ allPass = true ✅          [+633.3s]
+草稿 goods_id = 1040473522794
 ```
+
+**对比**：
+| | 修复前 | 修复后 |
+|---|---|---|
+| 144 行 | 卡死 >22 分钟（CPU 0.015，要手动 kill） | **10.5 分钟跑完，allPass** |
+
+**单批容错也验证了**：第 1 批 150s 超时失败，但第 2/3 批扫描时把它补上了，
+最终 `covered=144, ok=144` —— 说明分批 + 补填的组合是稳的。
+
+批次超时已从 150s 提到 **300s**（实测单批需要 >150s），下一版应该单批也不再超时。
 
 ### ⚠️ 顺带发现一个会影响你操作的事
 
@@ -798,7 +810,7 @@ dir D:\店铺运营日志\商品\鱼越贴饰\
 
 | 项 | 值 |
 |---|---|
-| 版本 | **1.4.4** |
+| 版本 | **1.4.5** |
 | 仓库 1 | `openclaw-xian/dsh-plugin-pdd-ego` |
 | 仓库 2 | `world-geniuses/LanJiaoSkills` → `skill/商品上架/` |
 | 本次新增/修改 | `lib/index.mjs`、`scripts/run-concurrent.mjs`、`scripts/run_listing_ego.mjs`、`scripts/pdd_flow_ego.mjs`、`scripts/tools/read_excel.py`、`scripts/tools/xlsx_to_product.py`、`skill/SKILL.md`、`skill/record-listing.mjs`、`skill/product-ledger.mjs`、`docs/素材包出包规范.md`（第 23/24 节） |
