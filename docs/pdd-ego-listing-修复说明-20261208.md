@@ -291,7 +291,32 @@ const _r = await runListingTool({
 | **未识别参数打 warn** | 参数名拼错（如 `fullDiscout`）能立刻看到 |
 | **回执带 `applied`** | 一眼看出参数到底进没进去，不用翻 logTail |
 
-**验证状态**：链路五段逐段确认过，但实跑需要 reload 插件（改的是工具层）。重启后按报告 6 条断言验证即可。
+**验证结果：重启后实跑两轮，全部通过。**
+
+**第一轮**（`fullDiscount: 9.9` + `shot: true` + 故意拼错的 `fullDiscout: 8.8`）：
+
+```json
+"applied": { "shot": true, "fullDiscount": 9.9, "timeoutSec": 600, ... }
+```
+
+```
+⑨c 满件折扣 = {"ok":true,"value":"9.9","want":"9.9"}          ← 生效
+📷 ⑨ 参考价 -> .../shots/20261210031838._⑨_参考价.png         ← 截图生效
+📷 final(fullPage) -> .../shots/..._final.png
+⑩ allPass = true
+```
+
+拼错的 `fullDiscout` **没有进 applied**，被正确过滤。
+
+**第二轮**（`ledger: {"root":"D:/ego-pdd/_r6_ledger","onDraft":true}`）：
+
+```
+⑭ 落账 = {"ok":true,"root":"D:/ego-pdd/_r6_ledger","shop":"碧竹",
+          "status":"草稿","action":"listing-new","shopHow":"profile_name"}
+
+落盘：商品/碧竹/1040503560217/{商品历史.md, 商品档案.json, 操作记录.jsonl}
+      索引/商品索引.json → entries: 1
+```
 
 ### ⚠️ 顺带发现一个会影响你操作的事
 
