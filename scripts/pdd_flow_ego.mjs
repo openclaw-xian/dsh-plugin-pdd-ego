@@ -376,7 +376,10 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
 
   // ★★ B15：平台偶发「推荐使用以下分类」面板，它会**取代**「下一步」按钮 →
   //   光重试点下一步没用，必须**先点面板里符合目标的那个分类卡**
-  {
+  //
+  // ★★ 报告 2026-12-10（问题 B）：抽成函数。原来只点一次卡，
+  //   之后重试全是瞎点「下一步」—— 面板还在的话点多少次都不会生效。
+  const _pickReco = async () => {
     const _reco = await page
       .evaluate((wantCat) => {
         const n = (e) => (e && (e.innerText || e.textContent) ? String(e.innerText || e.textContent).replace(/\s+/g, ' ').trim() : '');
@@ -418,10 +421,14 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
       console.log('[上架] ② 检测到「推荐使用以下分类」面板 → 点选目标分类:', _reco.text);
       await page.mouse.click(_reco.x, _reco.y, { label: 'reco-pick' }).catch(() => {});
       await sleep(1500);
-    } else if (_reco) {
-      console.log('[上架] ② 检测到推荐面板但找不到目标分类「' + _reco.leaf + '」');
+      return { picked: true, text: _reco.text };
     }
-  }
+    if (_reco) console.log('[上架] ② 检测到推荐面板但找不到目标分类「' + _reco.leaf + '」');
+    return { picked: false };
+  };
+
+  // 首次点卡
+  await _pickReco();
 
   // ★ B15：平台偶发「推荐使用以下分类 / 没有满意的推荐结果？手动选择商品分类」面板，
   //   直接点「下一步」会被它挡住 → 先等面板消失 / 再重试点几次
@@ -514,6 +521,19 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
     // ★ B15：没进去且还停在推荐/类目页 → 每 4 秒重试点一次「下一步」（最多 3 次）
     if (!ready.hasCarousel && _retry < 3 && Date.now() > deadline - 45000 + (_retry + 1) * 4000) {
       _retry++;
+      // ★★ 报告 2026-12-10（问题 B）：**重试前先看面板还在不在**
+      //   实测：点完卡面板可能被重新渲染（卡没选上），此时再点「下一步」也没用。
+      const _panelStill = await page
+        .evaluate(() => {
+          const t = (document.body.innerText || '').replace(/\s+/g, ' ');
+          return /(推荐使用以下分类|更符合平台规则)/.test(t);
+        })
+        .catch(() => false);
+      if (_panelStill) {
+        console.log('[上架] ② 推荐面板仍在 → 重新点选分类卡（第', _retry, '次）');
+        await _pickReco().catch(() => {});
+        await sleep(1200);
+      }
       console.log('[上架] ② 尚未进表单 → 重试点「下一步」第', _retry, '次');
       clicked = (await _clickNext().catch(() => clicked)) || clicked;
       // ★ 9.1（跨类目增补 2026-12-04）：连续点击无进展 + 页面有生鲜/食品/资质字样
@@ -556,7 +576,25 @@ export async function goNextToForm(page, { timeoutMs = 30000, cat = '' } = {}) {
     }
     await sleep(500);
   }
-  return { ok: false, clicked, ...(last || {}) };
+  // ★★ 报告 2026-12-10（问题 B）：失败时给**可用的原因**
+  //   原来只返回 {ok:false} → 上层只能报 not_on_form，看不出是「卡没点上」还是「下一步被挡」
+  const _finalPanel = await page
+    .evaluate(() => {
+      const t = (document.body.innerText || '').replace(/\s+/g, ' ').trim();
+      const hasReco = /(推荐使用以下分类|更符合平台规则)/.test(t);
+      return { hasReco, sample: t.slice(0, 200) };
+    })
+    .catch(() => ({ hasReco: false, sample: '' }));
+  return {
+    ok: false,
+    clicked,
+    ...(last || {}),
+    reason: _finalPanel.hasReco ? 'reco_panel_stuck' : 'next_button_no_effect',
+    panelText: _finalPanel.hasReco ? _finalPanel.sample : null,
+    note: _finalPanel.hasReco
+      ? '点完分类卡后面板仍在，「下一步」3 次无效；建议换新 tab 重跑（工具层 retryOnFail 会自动处理）'
+      : '点了「下一步」但页面没朝 goods_add 走；可能是按钮被遮挡或前置条件未满足',
+  };
 }
 
 /** 等类目推荐卡 / 手动入口 / 「查看更多推荐」出现（有的店铺要等主图处理完才渲染推荐卡） */
@@ -5929,9 +5967,12 @@ export async function closeTarget(page) {
 }
 
 /** 插件 submitProduct 语义：点「提交并上架」并处理确认弹窗（默认流程不调用） */
-export async function submitProduct(page, vf, { timeoutMs = 45000 } = {}) {
+export async function submitProduct(page, vf, { timeoutMs = 45000, dialogPolicy = null } = {}) {
   // allPass=false 一律禁止提交（fail / unknown 都不行）
   if (vf && vf.allPass === false) return { success: false, reason: "validation_not_pass" };
+  // ★ 报告 2026-12-10：弹窗策略。默认 'fail'（不自动点「继续提交」，避免履约承诺变严）
+  //   'force' 时才点。业务风险不能默认接受。
+  const SUBMIT_DIALOG_POLICY = String(dialogPolicy || "fail").toLowerCase() === "force" ? "force" : "fail";
 
   const pos = await page
     .evaluate(() => {
@@ -5984,6 +6025,95 @@ export async function submitProduct(page, vf, { timeoutMs = 45000 } = {}) {
     if (st.diag) lastDiag = st.diag;
     if (st.submitting) sawSubmitting = true;
     if (/goods_add\/success|success\?goods_id/.test(lastUrl)) break;
+
+    // ★★ 报告 2026-12-10：**先识别阻断弹窗，再决定点不点**
+    //   原来只看「确定/确认/提交」按钮直接点 →
+    //     · 价格预警（最高价需在最低价5.5倍内）根本点不好，只会等到 45s 超时
+    //     · 发货时间不一致弹窗的「继续提交」不能默认点（会把履约承诺变严）
+    //     · 失败只报 no_success_url_after_45000ms，完全看不出真实原因
+    //   现在：抓弹窗文案 + 按类型分流（低价提醒自动确认；预警/不一致 → fail 并上报）。
+    const _dlg = await page
+      .evaluate(() => {
+        const norm = (x) => (x || "").replace(/\s+/g, " ").trim();
+        const vis = (e) => !!(e && e.offsetParent);
+        const nodes = [
+          ...document.querySelectorAll('[role=dialog], [class*="modal"], [class*="Modal"], [class*="dialog"], [class*="Dialog"]'),
+        ].filter(vis);
+        for (const e of nodes) {
+          const text = norm(e.innerText);
+          if (!text) continue;
+          const buttons = [...e.querySelectorAll("button, [role=button]")].filter(vis).map((b) => ({
+            text: norm(b.innerText),
+            disabled: !!b.disabled,
+            x: Math.round(b.getBoundingClientRect().x + b.getBoundingClientRect().width / 2),
+            y: Math.round(b.getBoundingClientRect().y + b.getBoundingClientRect().height / 2),
+          }));
+          if (!buttons.length) continue;
+          return { text: text.slice(0, 600), buttons };
+        }
+        return null;
+      })
+      .catch(() => null);
+
+    if (_dlg) {
+      const _t = _dlg.text;
+      // ① 价格预警：不可自动处理（需改价）→ 立即 fail 带原文
+      if (/\u4ef7格\u9884\u8b66|5\.5\u500d/.test(_t)) {
+        return {
+          success: false, blocked: true, url: String(lastUrl).slice(0, 160), confirmed, sawSubmitting,
+          goodsId: (lastUrl.match(/goods_id=(\d+)/) || [])[1] || null,
+          dialog: { text: _t, buttons: _dlg.buttons.map((b) => b.text) },
+          reason: "submit_blocked_by_dialog:" + _t.slice(0, 120),
+          diag: lastDiag,
+        };
+      }
+      // ② 发货时间不一致：默认**不**点「继续提交」（会把履约承诺变严）
+      if (/\u627f\u8bfa\u53d1\u8d27\u65f6\u95f4/.test(_t) && /\u4e0d\u4e00\u81f4/.test(_t)) {
+        if (SUBMIT_DIALOG_POLICY === "force") {
+          const _go = _dlg.buttons.find((b) => /\u7ee7\u7eed\u63d0\u4ea4/.test(b.text) && !b.disabled);
+          if (_go) {
+            await page.mouse.click(_go.x, _go.y, { label: "submit force continue" }).catch(() => {});
+            await sleep(1500);
+            continue;
+          }
+        }
+        return {
+          success: false, blocked: true, url: String(lastUrl).slice(0, 160), confirmed, sawSubmitting,
+          goodsId: (lastUrl.match(/goods_id=(\d+)/) || [])[1] || null,
+          dialog: { text: _t, buttons: _dlg.buttons.map((b) => b.text) },
+          reason: "submit_blocked_by_dialog:" + _t.slice(0, 120),
+          diag: lastDiag,
+        };
+      }
+      // ③ 低价提醒（现有行为：自动确认）
+      if (/\u4f4e\u4ef7/.test(_t)) {
+        const _ok = _dlg.buttons.find((b) => /^(\u786e\u5b9a|\u786e\u8ba4|\u786e\u8ba4\u63d0\u4ea4|\u63d0\u4ea4)$/.test(b.text) && !b.disabled);
+        if (_ok) {
+          confirmed = _ok.text;
+          await page.mouse.click(_ok.x, _ok.y, { label: "confirm low price tip" }).catch(() => {});
+          await sleep(1500);
+          continue;
+        }
+      }
+      // ④ 未知弹窗 → 不瞎点，带原文 fail（让人能看懂）
+      const _guess = _dlg.buttons.find((b) => /^(\u786e\u5b9a|\u786e\u8ba4|\u786e\u8ba4\u63d0\u4ea4|\u63d0\u4ea4)$/.test(b.text) && !b.disabled);
+      if (!_guess) {
+        return {
+          success: false, blocked: true, url: String(lastUrl).slice(0, 160), confirmed, sawSubmitting,
+          goodsId: (lastUrl.match(/goods_id=(\d+)/) || [])[1] || null,
+          dialog: { text: _t, buttons: _dlg.buttons.map((b) => b.text) },
+          reason: "submit_blocked_by_dialog:" + _t.slice(0, 120),
+          diag: lastDiag,
+        };
+      }
+      // 其他带确认按钮的弹窗 → 保持原行为（点确定），但记下 dialog
+      confirmed = _guess.text;
+      await page.mouse.click(_guess.x, _guess.y, { label: "confirm submit" }).catch(() => {});
+      await sleep(1500);
+      continue;
+    }
+
+    // · 旧路径（没识别到 dialog 容器）：保留原来的「确定按钮」兜底
     if (st.dialogPos) {
       confirmed = st.dialogPos.txt;
       await page.mouse.click(st.dialogPos.x, st.dialogPos.y, { label: "confirm submit" });
@@ -5999,6 +6129,7 @@ export async function submitProduct(page, vf, { timeoutMs = 45000 } = {}) {
     confirmed,
     sawSubmitting,
     goodsId,
+    dialog: null,
     reason: ok ? null : "no_success_url_after_" + timeoutMs + "ms",
     diag: lastDiag,
   };

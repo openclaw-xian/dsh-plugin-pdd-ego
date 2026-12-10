@@ -136,6 +136,7 @@ const _INLINE_KEYS = [
   "assetRoots", "allowTakeOver", "shotDir", "sizeChartFill", "sizeChart",
   "progressFile", "dumpPage", "stopAt",
   "forceFreshTab", "retryOnFail",   // ★ 重跑用：强制新 tab / 重试次数
+  "submitDialogPolicy",             // ★ 提交弹窗策略：fail（默认）| force
   "skuBatchSize", "cdpFillTimeoutMs", "cdpFill",   // ★ 大表分批 / CDP 填值超时
 ];
 for (const k of _INLINE_KEYS) {
@@ -389,7 +390,13 @@ try {
     }
     if (!mu.ok) throw new Error("main_upload_failed:" + JSON.stringify(mu).slice(0, 160));
   await shot("② 表单");
-    if (!nx.ok) throw new Error("not_on_form");
+    if (!nx.ok) {
+  // ★★ 报告 2026-12-10（问题 B）：**把真实原因带进错误信息**
+  //   原来只报 not_on_form，看不出是「卡没点上」还是「下一步被挡」
+  const _why = String(nx.reason || '').trim();
+  const _note = String(nx.note || '').trim();
+  throw new Error('not_on_form' + (_why ? ':' + _why : '') + (_note ? ' | ' + _note.slice(0, 140) : ''));
+}
     const catNow = nx.category || nx.categoryRaw || "";
     if (!pathSuffixMatch(catNow, P.category)) {
       // ★ B15：类目可能被平台「推荐使用以下分类（更符合平台规则）」面板改掉
@@ -1055,8 +1062,16 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
   if (CFG.submitAfterPass === true && ALLOW_SUBMIT) {
     if (!vf.allPass) throw new Error("submit_blocked_validation_failed");
     console.log("[上架]", stamp(), "⑪ 提交授权已确认（allPass=true）→ 点「提交并上架」");
-    const sub = await submitProduct(page, vf);
-    console.log("[上架]", stamp(), "⑪ 提交结果 =", JSON.stringify(sub).slice(0, 260));
+    // ★★ 报告 2026-12-10：传弹窗策略（默认 fail —— 不自动点「继续提交」）
+    const _dlgPolicy = String(CFG.submitDialogPolicy || 'fail');
+    const sub = await submitProduct(page, vf, { dialogPolicy: _dlgPolicy });
+    console.log("[上架]", stamp(), "⑪ 提交结果 =", JSON.stringify(sub).slice(0, 400));
+    // ★ 被弹窗阻断时，把真实原因单独打一行，不让人去猜
+    if (sub && sub.blocked && sub.dialog) {
+      console.log("[上架]", stamp(), "⑪ ⚠️ 提交被弹窗阻断 =", String(sub.dialog.text || '').slice(0, 300));
+      console.log("[上架]", stamp(), "⑪ 弹窗按钮 =", JSON.stringify(sub.dialog.buttons || []).slice(0, 200));
+      console.log("[上架]", stamp(), "⑪ 弹窗策略 =", _dlgPolicy, "（需要强制继续时传 submitDialogPolicy=force）");
+    }
     if (!sub || !sub.success) throw new Error("submit_failed:" + JSON.stringify(sub || {}).slice(0, 120));
     SUBMITTED = sub;
     const gid2 = (sub && sub.goodsId) || gid;
