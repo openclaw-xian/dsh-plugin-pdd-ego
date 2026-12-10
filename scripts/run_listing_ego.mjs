@@ -872,7 +872,7 @@ spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, S
         const _part = SKUS.slice(_i, _i + SKU_BATCH);
         const _partP = { ...P, skus: _part };
         _merged.batches += 1;
-        const _pr = await fillSkuRowsCDP(page, _partP, { timeoutMs: Number(CFG.cdpFillTimeoutMs || 150000) }).catch((e) => ({
+        const _pr = await fillSkuRowsCDP(page, _partP, { timeoutMs: Number(CFG.cdpFillTimeoutMs || 300000) }).catch((e) => ({
           ok: false, err: String((e && e.message) || e).slice(0, 80),
         }));
         if (_pr && _pr.ok) {
