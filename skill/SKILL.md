@@ -165,7 +165,7 @@ node <skill>/record-listing.mjs \
 
 ---
 
-## 六、八个必知的坑
+## 六、九个必知的坑
 
 | # | 坑 | 现象 |
 |---|---|---|
@@ -174,9 +174,28 @@ node <skill>/record-listing.mjs \
 | 3 | 类目叶子名带斜杠（`桌布/台布`） | 搜索时已自动取第一段 |
 | 4 | 品牌留空 | `read_excel` 默认给 `无品牌/无注册商标`（平台真实文案） |
 | 5 | **ego 视口只有 524px 高**，固定高度弹窗底部按钮出界 | 所有点按钮**优先 DOM click**，坐标点击只作兜底 |
-| 6 | 「推荐使用以下分类」面板会取代「下一步」 | 流程已自动点选目标分类卡 |
+| 6 | 「推荐使用以下分类」面板会取代「下一步」 | 流程已自动点选目标分类卡；**重试前会重新点卡**（面板可能重渲染） |
 | 7 | **动态必填属性**（如面膜「是否为特殊用途化妆品」）填了「产地」才出现，侦察抓不到 | 校验会明确报 `errors: 缺 XXX`；需人工补填 |
 | 8 | **不要按名字猜「是不是自带区」**（「颜色」既可能是自带区「颜色分类」，也可能是自建类型「颜色」）| 用 ⑤d 的 `probe` 或 ⑥ 的 `SPEC_DIMS` 判断 |
+| 9 | **② 类目推荐面板偶发为空**（约 18% 概率，同批同流程也会中） | 报 `category_failed:retryable:no_exact_match [category_panel_empty]` → **补跑一次即可**，不是标题/包/配置问题 |
+
+### 怎么判断「偶发可重跑」vs「需人工」
+
+失败的 `reason` 里带 **`retryable`** 就是可重跑：
+
+```
+category_failed:retryable:no_exact_match [category_panel_empty] waited=27s
+  | 平台推荐面板偶发为空（等 27s 无候选）→ 补跑一次即可，不是配置问题
+```
+
+| 错误 | retryable | 怎么办 |
+|---|---|---|
+| `[category_panel_empty]` | ✅ | **直接重跑一次**（实测 17 条里 3 条中，重跑 100% 成功） |
+| `[category_picker_not_open]` | ✅ | 同上（分类弹窗没弹出来） |
+| `[category_not_found]` | ❌ | 有候选但不匹配 → 人工确认类目名/路径 |
+| `[category_ambiguous]` | ❌ | 命中多个 → 人工选定 |
+| `not_on_form:reco_panel_stuck` | ✅ | 工具层会自动换 tab 重跑 |
+| `submit_blocked_by_dialog:*` | ❌ | 看弹窗原文（价格预警/发货时间）→ 改价或改图 |
 
 ---
 

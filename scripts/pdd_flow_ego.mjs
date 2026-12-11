@@ -220,7 +220,16 @@ export async function searchCategory(page, categoryText, { keyword = "", timeout
       await sleep(600);
     }
   }
-  if (!box) return { ok: false, reason: "search_box_not_found" };
+  if (!box) {
+    return {
+      ok: false,
+      reason: "search_box_not_found",
+      code: "category_picker_not_open",
+      retryable: true,   // ★ 实测：点了「手动选商品分类」但弹窗没出来，属偶发
+      step: "②",
+      hint: "分类弹窗没打开（等 12s）→ 平台偶发，补跑一次即可",
+    };
+  }
 
   let typedOk = false;
   for (let attempt = 1; attempt <= 3 && !typedOk; attempt++) {
@@ -247,6 +256,7 @@ export async function searchCategory(page, categoryText, { keyword = "", timeout
   }
   if (!typedOk) return { ok: false, reason: "search_input_not_applied", keyword: kw };
 
+  const _t0 = Date.now();   // ★ 报告 2026-12-11：记录等待时长（区分「面板为空」和「真不匹配」）
   const deadline = Date.now() + timeoutMs;
   let strict = [];
   let seen = [];
@@ -279,8 +289,38 @@ export async function searchCategory(page, categoryText, { keyword = "", timeout
     seen = r.all;
     if (strict.length) break;
   }
-  if (!strict.length) return { ok: false, reason: "no_exact_match", seen };
-  if (strict.length > 1) return { ok: false, reason: "ambiguous_exact_match(" + strict.length + ")", seen };
+  // ★★ 报告 2026-12-11：**让失败原因可判别**
+  //   实测：9 条同批同流程，7 条 4.6~6.4s 拿到 10 个候选；2 条等满 26.6s **候选为空**。
+  //   两者都报 no_exact_match → agent 分不清是偶发还是真配置错。
+  //   现在：面板为空 → retryable:true + code:category_panel_empty；有候选但不匹配 → retryable:false。
+  if (!strict.length) {
+    const _waitedMs = Date.now() - _t0;
+    const _empty = (seen || []).length === 0;
+    return {
+      ok: false,
+      reason: "no_exact_match",
+      code: _empty ? "category_panel_empty" : "category_not_found",
+      retryable: _empty,
+      step: "②",
+      waitedMs: _waitedMs,
+      seen,
+      hint: _empty
+        ? "平台推荐面板偶发为空（等 " + Math.round(_waitedMs / 1000) + "s 无候选）→ **补跑一次即可**，不是配置问题"
+        : "有 " + seen.length + " 个候选但没有与目标完全匹配的 → 需人工确认类目名/路径",
+    };
+  }
+  if (strict.length > 1) {
+    return {
+      ok: false,
+      reason: "ambiguous_exact_match(" + strict.length + ")",
+      code: "category_ambiguous",
+      retryable: false,   // 多个命中 → 需人工选
+      step: "②",
+      waitedMs: Date.now() - _t0,
+      seen,
+      hint: "命中 " + strict.length + " 个候选 → 需人工选定类目",
+    };
+  }
 
   const clicked = await page.evaluate((t) => {
     const seg = (x) => String(x || "").split(">").map((v) => v.replace(/\s+/g, " ").trim()).filter(Boolean);

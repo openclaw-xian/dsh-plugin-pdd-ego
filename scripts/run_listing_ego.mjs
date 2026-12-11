@@ -380,7 +380,19 @@ try {
     if (!om.ok) throw new Error("category_picker_not_found:" + JSON.stringify(om).slice(0, 160));
     const sc = await searchCategory(page, P.category, { confirm: true });
     console.log("[上架]", stamp(), "② 类目 =", JSON.stringify(sc));
-    if (!sc.ok) throw new Error("category_failed");
+    if (!sc.ok) {
+      // ★★ 报告 2026-12-11：**把「可重跑」信息带进错误**
+      //   实测：面板为空（seen:[]，等 26.6s）→ 补跑一次就成；
+      //   有候选但不匹配 → 需人工。两者都报 category_failed 时 agent 分不清。
+      const _code = String(sc.code || '').trim();
+      const _retry = sc.retryable === true ? ':retryable' : '';
+      throw new Error(
+        'category_failed' + _retry + (sc.reason ? ':' + sc.reason : '') +
+        (_code ? ' [' + _code + ']' : '') +
+        (sc.waitedMs ? ' waited=' + Math.round(Number(sc.waitedMs) / 1000) + 's' : '') +
+        (sc.hint ? ' | ' + String(sc.hint).slice(0, 150) : ''),
+      );
+    }
     // 类目确认后**立刻点下一步**（不为等图而停顿；实测不等上传也能进表单，主图最终由 ④a/⑩ 校验）
     const nx = await goNextToForm(page, { cat: P.category });
     console.log("[上架]", stamp(), "② 进表单 =", JSON.stringify(nx).slice(0, 220));
