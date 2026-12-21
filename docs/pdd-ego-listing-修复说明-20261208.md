@@ -11,8 +11,9 @@
 > - 《出包报告6：工具参数被吞》(1 项 P0)
 > - 《报告：提交弹窗与推荐面板》(1 P0 + 1 P1)
 > - 《报告：类目推荐面板偶发为空》(只要求可判别)
+> - 《报告：标题填太早被清空》(2026-12-21)
 >
-> **版本：1.4.5** ｜ 两边仓库都已更新
+> **版本：1.4.11** ｜ 两边仓库都已更新
 
 ---
 
@@ -433,6 +434,66 @@ category_failed:retryable:no_exact_match [category_panel_empty] waited=27s
 
 **验证**：正常流程回归通过（`② 类目 ok` → `② 进表单 ok` → `⑩ allPass`）。
 `retryable` 标记的实跑要等下次真遇到面板为空（约 18% 概率）。
+
+---
+
+### B-13（P0）：② 标题填太早，被页面初始化清空（日志却写 `ok:true`）
+
+**现象**：`fillTitle` 返回 `ok:true`，日志 `② 标题 = {"ok":true,...}`，但页面「商品标题」是**空的（0/60）**。
+点「下一步」被前端校验挡住 → `not_on_form:reco_panel_stuck`。12-19 那批 18 条**全部**失败在 ②。
+
+**根因**：**输入框在 ≠ 页面就绪**。你报告里的对照实测：
+
+| 填的时机 | T+0.5s | T+1.0s | T+1.5s | 之后 |
+|---|---|---|---|---|
+| 输入框一出现（0.6s）就填 | 30 字 `57/60` | 30 字 | **0 字** | 一直 0 |
+| 等 3 秒再填 | 30 字 | 同上 | 同上 | 稳到 T+12s |
+
+旧 `fillTitle` 只在敲完字后 3 秒内读一次 `input.value`（那时还在）→ 报 ok:true。
+
+**修法**（你已打在 `fillTitle` 里，我把它同步回主仓库）：
+1. 填完 600ms 读 `value` + 页面计数器 `\d+/60`
+2. 相等 → **再等 2000ms 复核**（页面初始化约 1.5s 会清）
+3. 仍相等 → `{ ok:true, value, counter, attempts }`（日志里能看到 `counter:"60/60"`）
+4. 不通过 → **重填**，最多 3 次
+5. 都不行 → `{ ok:false, reason:"title_not_sticky" }`
+
+### 34.4b ⚠️ 顺带修的一个「同步」问题
+
+报告说「已打」的补丁**只在安装副本（node_modules）**：
+- `pdd_flow_ego.mjs`：node_modules = 新 fillTitle；主仓库 & 镜像 = 旧版
+- `SKILL.md`：主仓库 + `.agents\skills` = 新（坑 10）；node_modules = 旧（九个坑）
+
+→ 已把两边对齐（三处一致）。**以后改完插件记得跑 sync_all**，否则「报告说修了、源码仓库没修」，重装/同步会回退。
+
+### B-14：⑥ 规格表 `spec_table_not_ok:""` 空 reason（报告第六节）
+
+**现象**（12-19 日志）：
+
+```
+⑥ debug round=1 expect=108 rows=18 groups=[5,6]
+⑥ debug round=2 expect=108 rows=18 groups=[8,9]
+⑥ debug round=3 expect=108 rows=22 groups=[9,11]
+⑥ 规格表 失败(1/2): spec_table_not_ok:""
+```
+
+`robustCommitSpecValue` 约「隔一个失败一个」（`simple_no_land`）→ 每轮只涨 3~4 个值 → 凑不齐 108。
+
+**修了两点**：
+
+1. **规格值提交失败 → 等一下再确认 / 再补一次**
+2. **失败带诊断**（原来 `ensureSpecTable` 失败时不返回 reason → 空串）：
+
+```
+spec_table_not_ok:{"reason":"spec_table_incomplete: 22/108 rows, rounds=3, failed=9",
+                   "expect":108,"got":22,"rounds":3,"groups":[[...],[...]],
+                   "failedCount":9,"failed":[{"dim":1,"value":"可可蛋奶…","reason":"simple_no_land","round":1}, …]}
+```
+
+**验证**：
+- 语法检查 ✅
+- 竹节布回归 ✅ `② 标题 = {"ok":true,...,"counter":"60/60","attempts":1}` → `⑥ 规格表 ok=true` → `⑩ allPass=true`
+- `spec_table_incomplete` 诊断 / `title_not_sticky` 重试路径 ⏳ 需真实触发才能看到
 
 ---
 
@@ -995,7 +1056,7 @@ dir D:\店铺运营日志\商品\鱼越贴饰\
 
 | 项 | 值 |
 |---|---|
-| 版本 | **1.4.5** |
+| 版本 | **1.4.11** |
 | 仓库 1 | `openclaw-xian/dsh-plugin-pdd-ego` |
 | 仓库 2 | `world-geniuses/LanJiaoSkills` → `skill/商品上架/` |
 | 本次新增/修改 | `lib/index.mjs`、`scripts/run-concurrent.mjs`、`scripts/run_listing_ego.mjs`、`scripts/pdd_flow_ego.mjs`、`scripts/tools/read_excel.py`、`scripts/tools/xlsx_to_product.py`、`skill/SKILL.md`、`skill/record-listing.mjs`、`skill/product-ledger.mjs`、`docs/素材包出包规范.md`（第 23/24 节） |
