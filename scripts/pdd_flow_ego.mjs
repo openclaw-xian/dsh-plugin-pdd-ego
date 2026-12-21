@@ -805,30 +805,40 @@ export async function waitMainUploads(page, expect, { timeoutMs = 120000, interv
 /** 填标题（聚焦 → 输入 → 失焦，读回校验） */
 export async function fillTitle(page, title) {
   const sel = 'input[placeholder*="商品标题"]';
-  const ok = await clickSelector(page, sel);
-  if (!ok) return { ok: false, reason: "no_input" };
-  await sleep(200);
-  await page.keyboard.press("Control+a").catch(() => {});
-  await page.keyboard.press("Backspace").catch(() => {});
-  await page.keyboard.insertText(String(title));
-  await page.evaluate(() => {
-    const a = document.activeElement;
-    if (a && typeof a.blur === "function") a.blur();
+  const want = String(title);
+  const readTitle = () => page.evaluate(() => {
+    const i = [...document.querySelectorAll("input")].find((x) => /商品标题/.test(x.placeholder || ""));
+    const t = (document.body.innerText || "").replace(/\s+/g, "");
+    const m = t.match(/\d+\/60/);
+    return { value: i ? i.value : null, counter: m ? m[0] : null };
   });
-  // 触发推荐类目卡靠的是 blur（点空白只是另一种失焦手段，找不到"商品标题"时反而白等 3s）
-  const readWait = await waitUntil(
-    () => page.evaluate((want) => {
-      const i = [...document.querySelectorAll("input")].find((x) => /商品标题/.test(x.placeholder || ""));
-      return i && i.value === want ? i.value : null;
-    }, String(title)),
-    { timeoutMs: 3000, intervalMs: 200, label: "title-readback" },
-  );
-  const back = readWait.value
-    || await page.evaluate(() => {
-      const i = [...document.querySelectorAll("input")].find((x) => /商品标题/.test(x.placeholder || ""));
-      return i ? i.value : null;
+  let last = { value: null, counter: null };
+  // 2026-12-21 现场修复：标题框先出现、页面初始化后到 →
+  //   刚填进去 30 字（57/60）约 1.5s 后被打回 0/60（实测）。
+  //   原来只看一次 value（那时还在）→ 报 ok:true 但实际没留下。
+  //   现在：填完等 2s 复核；没站住就重填（最多 3 次），并把计数器一起带回来。
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const ok = await clickSelector(page, sel);
+    if (!ok) return { ok: false, reason: "no_input" };
+    await sleep(200);
+    await page.keyboard.press("Control+a").catch(() => {});
+    await page.keyboard.press("Backspace").catch(() => {});
+    await page.keyboard.insertText(want);
+    await page.evaluate(() => {
+      const a = document.activeElement;
+      if (a && typeof a.blur === "function") a.blur();
     });
-  return { ok: back === String(title), value: back };
+    await sleep(600);
+    last = await readTitle().catch(() => ({ value: null, counter: null }));
+    if (last.value === want) {
+      await sleep(2000);
+      const again = await readTitle().catch(() => ({ value: null, counter: null }));
+      last = again;
+      if (again.value === want) return { ok: true, value: again.value, counter: again.counter, attempts: attempt };
+    }
+    await sleep(1200);
+  }
+  return { ok: false, reason: "title_not_sticky", value: last && last.value, counter: last && last.counter };
 }
 
 /** 图区上传（逐张 + 逐张核对计数） */
@@ -4131,7 +4141,22 @@ export async function ensureSpecTable(page, dimNames, dimValues, { maxRound = 3,
       for (const v of want) {
         const now = await readSpecGroups(page, dimNames);
         if ((now.groups[g] || []).includes(v)) continue;
-        const r = await robustCommitSpecValue(page, g + 1, v).catch(() => ({ ok: false }));
+        let r = await robustCommitSpecValue(page, g + 1, v).catch(() => ({ ok: false }));
+        // ★★ 2026-12-21（报告：⑥ 规格表 spec_table_not_ok 仍偶发）：
+        //   实测颜色/尺寸的规格值约「隔一个失败一个」（simple_no_land）→ 每轮只涨 3~4 个值，
+        //   3 轮凑不齐 108 行。
+        //   → 失败后**等一下再确认 / 再补一次**（有时值其实已落，只是回读时输入框已清空）。
+        if (!r || !r.ok) {
+          await sleep(600);
+          const chk = await readSpecGroups(page, dimNames).catch(() => null);
+          if (chk && (chk.groups[g] || []).includes(v)) {
+            r = { ...(r || {}), ok: true, landedAfter: "check" };
+          } else {
+            const r2 = await robustCommitSpecValue(page, g + 1, v).catch(() => ({ ok: false }));
+            if (r2 && r2.ok) r = { ...r2, retried: true };
+            else r = { ...(r || {}), retry: (r2 && (r2.reason || r2.err || r2.where)) || "retry_failed" };
+          }
+        }
         logLines.push({ round, action: "add", dim: g + 1, value: v, r });
       }
     }
@@ -4155,12 +4180,44 @@ export async function ensureSpecTable(page, dimNames, dimValues, { maxRound = 3,
   const rep = await repairSpecMatrix(page, dimNames, dimValues).catch((e) => ({ ok: false, reason: String(e.message).slice(0, 120) }));
   const fin = await readSpecGroups(page, dimNames);
   const cnt2 = await countMatrixKeys(page, dimNames, dimValues).catch(() => ({ count: fin.rows }));
+
+  // ★★ 2026-12-21：**失败要带 reason + 诊断**（原来这里不返回 reason → 上层报 spec_table_not_ok:""）
+  //   实测 failure：round1 18 行/round2 18/round3 22 → 108 期望 → 空 reason 完全看不出发生了什么
+  const _ok2 = rep.ok === true || cnt2.count === expect;
+  const _failMap = new Map();
+  for (const x of logLines || []) {
+    if (x.action !== "add" || !x.r || x.r.ok === true) continue;
+    const kk = x.dim + "|" + x.value;
+    if (!_failMap.has(kk)) {
+      _failMap.set(kk, {
+        dim: x.dim,
+        value: String(x.value).slice(0, 40),
+        reason: x.r.reason || x.r.where || x.r.err || "unknown",
+        round: x.round,
+      });
+    }
+  }
+  const _failed = [..._failMap.values()].slice(0, 12);
+  const _diag = {
+    rounds: maxRound,
+    expect,
+    got: cnt2.count,
+    domRows: fin.rows,
+    type1: fin.type1,
+    type2: fin.type2,
+    groups: fin.groups,
+    failedCount: _failMap.size,
+    failed: _failed,
+    repaired: rep && (rep.ok === true ? "ok" : String(rep.reason || "not_ok").slice(0, 80)),
+  };
   return {
-    ok: rep.ok === true || cnt2.count === expect,
+    ok: _ok2,
     expect,
     matrix: { rows: cnt2.count, domRows: fin.rows, type1: fin.type1, type2: fin.type2, groups: fin.groups },
     repaired: rep,
     logLines,
+    reason: _ok2 ? null : ("spec_table_incomplete: " + cnt2.count + "/" + expect + " rows, rounds=" + maxRound + ", failed=" + _failMap.size),
+    diagnostics: _diag,
   };
 }
 

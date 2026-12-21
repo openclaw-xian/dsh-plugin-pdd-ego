@@ -807,7 +807,23 @@ console.log("[上架]", stamp(), "⑥ 规格维度 =", JSON.stringify({ page: DI
 // ★ 素材包规格区没值（无维度）或全部由自带区承载 → 无需新增规格类型，直接跳过 ⑥
 let spec = { ok: true, skipped: true };
 if (SPEC_DIMS.length > 0) {
-spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, SPEC_VALS, { expectRows: SPEC_EXPECT }).then((r) => { if (!r || !r.ok) throw new Error("spec_table_not_ok:" + JSON.stringify(r && r.reason || "")); return r; }));
+spec = await stepRetry("⑥ 规格表", () => ensureSpecTable(page, SPEC_DIMS, SPEC_VALS, { expectRows: SPEC_EXPECT }).then((r) => {
+  if (!r || !r.ok) {
+    // ★★ 2026-12-21：原来 `spec_table_not_ok:""`（reason 缺省）→ 空串完全看不出什么是失败
+    const d = (r && r.diagnostics) || {};
+    const _msg = {
+      reason: (r && r.reason) || "unknown",
+      expect: r && r.expect,
+      got: d.got,
+      rounds: d.rounds,
+      groups: d.groups,
+      failedCount: d.failedCount,
+      failed: d.failed,
+    };
+    throw new Error("spec_table_not_ok:" + JSON.stringify(_msg).slice(0, 800));
+  }
+  return r;
+}));
   console.log("[上架]", stamp(), "⑥ 规格表 ok =", spec.ok, "| matrix =", JSON.stringify(spec.matrix), "| rounds =", spec.rounds);
   if (spec.logLines) console.log("[上架]", stamp(), "⑥ 规格值写入 =", JSON.stringify(spec.logLines).slice(0, 900));
       await shot("⑥ 规格表");
